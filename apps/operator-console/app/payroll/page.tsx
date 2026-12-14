@@ -15,6 +15,7 @@ import {
   laborPunchGaps,
   soloCoverageGap,
   soloPremiumDeltaDollars,
+  employeeAdvances,
 } from "@/lib/bq/queries";
 import { formatCents, formatDate, formatDollars, formatHours } from "@/lib/format";
 import { storeDisplayName } from "@/lib/config/stores";
@@ -29,6 +30,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { TrainingQuickAdd } from "@/components/drawers/TrainingQuickAdd";
 import { RecognitionDrawer } from "@/components/drawers/RecognitionDrawer";
 import { PerkDrawer } from "@/components/drawers/PerkDrawer";
+import { AdvanceDrawer } from "@/components/drawers/AdvanceDrawer";
+import { AdvancesTable } from "@/components/payroll/AdvancesTable";
 import { TipExemptionsEditor } from "@/components/drawers/TipExemptionsEditor";
 import { FEATURES } from "@/lib/config/features";
 import { currentStore } from "@/lib/config/current-store";
@@ -60,8 +63,15 @@ import type {
   PayPeriodOption,
   PayrollSoloPremiumRow,
   PunchFixNotInHoursRow,
+  EmployeeAdvanceRow,
 } from "@/lib/bq/queries";
 import type { PayrollRowWithSolo } from "@/lib/payroll/solo-premium";
+import { advancesForPeriod } from "@/lib/payroll/advances";
+
+type PayrollTableRow = PayrollRowWithSolo & {
+  advance_cents: number | null;
+  after_advance: number | null;
+};
 
 export const dynamic = "force-dynamic";
 
@@ -134,6 +144,7 @@ export default async function PayrollPage({
   let periodOptions: PayPeriodOption[] = [];
   let reviews: ReviewBonusDetailRow[] = [];
   let recognitions: RecognitionBonusRow[] = [];
+  let advances: EmployeeAdvanceRow[] = [];
   let shifts: AdpShiftRow[] = [];
   let exemptions: TipExemptionRow[] = [];
   let employees: string[] = [];
@@ -150,10 +161,12 @@ export default async function PayrollPage({
       listPayPeriodsWithPaidStatus(6),
       reviewBonusDetail(30),
       recognitionBonuses(store, 2),
+      can("advances") ? employeeAdvances(store) : Promise.resolve([]),
     ]);
     periodOptions = settled[0];
     reviews = settled[1];
     recognitions = settled[2];
+    advances = settled[3];
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
@@ -287,7 +300,21 @@ export default async function PayrollPage({
       ? payPeriodKey(selectedPeriodStart, periodEnd)
       : "";
 
-  const periodColumns: ColumnDef<PayrollRowWithSolo>[] = [
+  // Wage advances recovered on this payroll (#623): a deduction after gross, so
+  // Est. total stays comparable to the ADP Preview gross.
+  const periodAdvances = selectedPeriodStart
+    ? advancesForPeriod(advances, periodOptions, selectedPeriodStart)
+    : new Map<string, number>();
+  const tableRows: PayrollTableRow[] = displayRows.map((r) => {
+    const cents = periodAdvances.get(r.employee);
+    return {
+      ...r,
+      advance_cents: cents ? -cents : null,
+      after_advance: r.est_total_pay == null ? null : r.est_total_pay - (cents ?? 0) / 100,
+    };
+  });
+
+  const periodColumns: ColumnDef<PayrollTableRow>[] = [
     { accessorKey: "employee", header: "Employee" },
     { accessorKey: "wage_rate_dollars", header: "Rate", meta: { format: { kind: "dollars" } } },
     // OT and solo are slices of Total hours, not additions to it. Labelled
@@ -359,6 +386,20 @@ export default async function PayrollPage({
               format: { kind: "adp_diff" as const, paidKey: "adp_bonus_paid" },
             },
           } satisfies ColumnDef<PayrollRowWithSolo>,
+        ]
+      : []),
+    ...(periodAdvances.size
+      ? [
+          {
+            accessorKey: "advance_cents",
+            header: "Advance (deducted)",
+            meta: { format: { kind: "cents" as const } },
+          } satisfies ColumnDef<PayrollTableRow>,
+          {
+            accessorKey: "after_advance",
+            header: "After advance",
+            meta: { format: { kind: "dollars" as const } },
+          } satisfies ColumnDef<PayrollTableRow>,
         ]
       : []),
   ];
@@ -461,6 +502,9 @@ export default async function PayrollPage({
                 defaultPayPeriod={recognitionPayPeriod}
                 employees={employees}
               />
+            ) : null}
+            {FEATURES.writeAdvances && can("advances") ? (
+              <AdvanceDrawer employees={employees} today={chicagoTodayIso()} />
             ) : null}
             <ManageAccess page="payroll" />
           </>
@@ -568,7 +612,7 @@ export default async function PayrollPage({
               </h2>
               <DataTable
                 columns={periodColumns}
-                data={displayRows}
+                data={tableRows}
                 pinLeft={["employee"]}
               />
               <p className="text-xs text-muted-foreground">
@@ -578,6 +622,14 @@ export default async function PayrollPage({
                     ? "No Earnings & Hours rows yet — ADP paycheck diffs are hidden until that scrape, not shown as Not on ADP."
                     : "Wage vs ADP and Bonus vs ADP compare our estimate to Earnings & Hours. $0.00 = match. “Not on ADP” means they punched here but had no paycheck line that period (not a rate bug)."}
               </p>
+              {periodAdvances.size ? (
+                <p className="text-xs text-muted-foreground">
+                  Advance (deducted) is a wage advance coming out of this check through
+                  ADP&apos;s Advance deduction. It is taken after gross, so Est. total still
+                  matches the ADP Preview gross; After advance is Est. total less the
+                  advance (ADP carries any part the check can&apos;t cover to the next one).
+                </p>
+              ) : null}
               {showSolo ? (
                 <p className="text-xs text-muted-foreground">
                   Solo hrs are hours worked as the only person <em>in the shop</em> (a
@@ -636,6 +688,23 @@ export default async function PayrollPage({
               periodLabel={periodLabel}
               refreshRunning={refreshRunning}
             />
+          ) : null}
+
+          {can("advances") && (FEATURES.writeAdvances || advances.length) ? (
+            <div className="flex flex-col gap-2" data-testid="wage-advances">
+              <h2 className="text-sm font-semibold text-foreground">Wage advances</h2>
+              <AdvancesTable
+                rows={advances}
+                employees={employees}
+                today={chicagoTodayIso()}
+                canEdit={FEATURES.writeAdvances}
+              />
+              <p className="text-xs text-muted-foreground">
+                Paid outside ADP and recovered through each person&apos;s ADP Advance
+                deduction: the next draft sets it to their total, it comes out of their
+                next paycheck, and ADP stops once it is repaid.
+              </p>
+            </div>
           ) : null}
 
           {can("review-bonuses") ? (

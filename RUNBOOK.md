@@ -250,13 +250,48 @@ BHAGA_BQ_DATASET=bhaga_houston BHAGA_FIRESTORE_COLLECTION=runs_houston \
 | Target | same `:run` URI as `bhaga-nightly`, body overrides `BHAGA_PAYROLL_DRAFT_ONLY=1` + `BHAGA_ADP_PAYROLL_DRAFT=1` (never set those on the Cloud Run Job default env) |
 | Skip | Python no-ops unless `refresh_date == closed period_end + 1` (mid-biweek Mondays exit 0) |
 
+Other stores get their own job, `bhaga-payroll-draft-<store>` at 07:`payroll_draft_minute` (store profile,
+default 30) so two ADP drafts don't run at once: `python3 -m agents.bhaga.scripts.provision_store --store
+houston --payroll-draft` (Houston: `30 7 * * 1`, created 2026-12-13, Issue #623).
+
 ```bash
 # Inspect / pause / resume
 gcloud scheduler jobs describe bhaga-nightly --location=us-central1
 gcloud scheduler jobs pause   bhaga-nightly --location=us-central1
 gcloud scheduler jobs resume  bhaga-nightly --location=us-central1
 gcloud scheduler jobs describe bhaga-payroll-draft --location=us-central1
+gcloud scheduler jobs describe bhaga-payroll-draft-houston --location=us-central1
 ```
+
+### Wage advances — recovered through ADP's Advance deduction (Issue #623)
+
+Money paid to an employee outside ADP (e.g. a Zelle advance) is recorded on `/payroll` → **Add advance…**
+(employee, amount, date paid, method, proof screenshots / PDF). Rows land in `employee_advances`, proof in
+`employee_advance_files` + private bucket `gs://jarvis-payroll-advance-docs/<store>/<advance_id>/`
+(provisioned by `apps/operator-console/scripts/provision_advance_docs.sh`; the console SA can create and
+read, never delete). **Edit** on a row changes the details, adds or removes proof files, or deletes the
+advance. Edits and deletes are new versions of the row (`deleted = TRUE`; a removed file is an
+`employee_advance_files` row with `removed = TRUE`, the object stays in the bucket), so history stays. The
+per-employee table shows an **Advance (deducted)** column for the period that carries each advance. Once a payroll draft has finished
+after ADP received the advance, that payroll carries the deduction: the amount and employee are locked and
+it can't be deleted (date, method, note and proof stay editable). Before that, a lower total or a delete
+lowers or stops the ADP deduction on the next draft, but only while ADP's Goal balance shows nothing repaid.
+
+Every payroll draft first syncs each employee's ADP profile **Advance** deduction (Dollar per check, goal =
+their total advanced) — before Start, because ADP copies profile deductions into a payroll when it starts.
+ADP deducts from the next check and stops at the goal; gross pay is unchanged. The sync saves once, reopens
+and reads back, never lowers a goal that is partly repaid (`skipped_goal_lowered`), and a failure breadcrumbs
+`advance_sync_failed` without stopping the draft. Each attempt is a row in `employee_advance_adp_sync`; the
+`/payroll` **ADP** column shows `In ADP · $X owed` (ADP's Goal balance), `Next ADP draft` or
+`ADP update failed`.
+
+```bash
+# Dry run / apply by hand (ADC + an ADP session); kill switch on the job: BHAGA_ADP_ADVANCE_WRITE=0
+BHAGA_BQ_DATASET=bhaga_houston python3 -m skills.adp_run_automation.advance_deduction_backend --store houston [--employee "Last, First"] [--apply]
+```
+
+Migration `108_employee_advances.sql` is applied to `bhaga` by the deploy; for Houston run
+`BHAGA_BQ_DATASET=bhaga_houston` schema apply after merge (§ Running SQL migrations).
 
 ### Solo-shift premium — keying the second rate into ADP (Issue #309)
 
