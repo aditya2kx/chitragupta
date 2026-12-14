@@ -1,5 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { LOCKED_MESSAGE, advanceEditProblems, sameDetails } from "@/lib/payroll/advances";
+import {
+  LOCKED_MESSAGE,
+  advanceEditProblems,
+  advancesForPeriod,
+  sameDetails,
+} from "@/lib/payroll/advances";
+
+describe("advancesForPeriod", () => {
+  const periods = [
+    { period_start: "2026-12-14", period_end: "2026-12-27" },
+    { period_start: "2026-11-30", period_end: "2026-12-13" },
+  ];
+  const adv = (employee: string, amount_cents: number, recorded_on: string, payroll_period_start: string | null = null) =>
+    ({ employee, amount_cents, recorded_on, payroll_period_start });
+
+  it("puts an advance on the payroll of the period it was recorded in", () => {
+    const m = advancesForPeriod([adv("Diehl, Ariel", 15000, "2026-12-13")], periods, "2026-11-30");
+    expect(m.get("Diehl, Ariel")).toBe(15000);
+    expect(advancesForPeriod([adv("Diehl, Ariel", 15000, "2026-12-13")], periods, "2026-12-14").size).toBe(0);
+  });
+
+  it("follows the payroll that actually picked it up", () => {
+    const late = adv("Diehl, Ariel", 15000, "2026-12-14", "2026-11-30");
+    expect(advancesForPeriod([late], periods, "2026-11-30").get("Diehl, Ariel")).toBe(15000);
+  });
+
+  it("adds up several advances for one person", () => {
+    const m = advancesForPeriod(
+      [adv("Diehl, Ariel", 15000, "2026-12-01"), adv("Diehl, Ariel", 5000, "2026-12-10")],
+      periods,
+      "2026-11-30",
+    );
+    expect(m.get("Diehl, Ariel")).toBe(20000);
+  });
+});
 
 const known = new Set(["Diehl, Ariel", "King, JaLeiah"]);
 const ariel = { employee: "Diehl, Ariel", amount_cents: 15000, locked: false };

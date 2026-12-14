@@ -3270,6 +3270,10 @@ export interface EmployeeAdvanceRow {
   adp_status: "in_adp" | "next_draft" | "failed";
   adp_balance_cents: number | null;
   locked: boolean;
+  /** Day it was first recorded (America/Chicago); its payroll is the period containing it. */
+  recorded_on: string;
+  /** Period of the payroll that picked it up, once locked. */
+  payroll_period_start: string | null;
 }
 
 export function employeeAdvances(store: string): Promise<EmployeeAdvanceRow[]> {
@@ -3294,16 +3298,25 @@ export function employeeAdvances(store: string): Promise<EmployeeAdvanceRow[]> {
        GROUP BY a.advance_id
      ),
      locked AS (
-       SELECT DISTINCT i.advance_id
+       SELECT i.advance_id,
+         ARRAY_AGG(r.period_start ORDER BY r.finished_at_utc LIMIT 1)[OFFSET(0)] AS period_start
        FROM in_adp i JOIN ${fq("payroll_draft_runs")} r
          ON r.store = @store AND r.status = 'ok' AND r.finished_at_utc > i.in_adp_at
+       GROUP BY i.advance_id
      ),
      f AS (
        SELECT advance_id, ARRAY_AGG(STRUCT(uri, filename) ORDER BY added_at) AS attachments
-       FROM ${fq("employee_advance_files")} WHERE store = @store GROUP BY advance_id
+       FROM (
+         SELECT * FROM ${fq("employee_advance_files")} WHERE store = @store
+         QUALIFY ROW_NUMBER() OVER (PARTITION BY advance_id, uri ORDER BY added_at DESC) = 1
+       )
+       WHERE NOT IFNULL(removed, FALSE)
+       GROUP BY advance_id
      )
      SELECT a.advance_id, a.employee, a.amount_cents, CAST(a.paid_on AS STRING) AS paid_on,
        a.method, a.note, IFNULL(f.attachments, []) AS attachments, a.created_by,
+       CAST(DATE(a.first_at, 'America/Chicago') AS STRING) AS recorded_on,
+       CAST(l.period_start AS STRING) AS payroll_period_start,
        CASE
          WHEN s.goal_cents = t.total_cents AND s.status IN ('applied', 'current') THEN 'in_adp'
          WHEN s.goal_cents = t.total_cents THEN 'failed'

@@ -20,6 +20,8 @@ import pathlib
 import subprocess
 import sys
 
+from agents.bhaga.scripts.payroll_draft_scheduler import payroll_draft_env
+
 PROJECT = "jarvis-bhaga-prod"
 REGION = "us-central1"
 JOB = "bhaga-daily-refresh"
@@ -59,6 +61,18 @@ def run_request_body(profile: dict, module: str = "agents.bhaga.scripts.daily_re
 # unavailability reminder; 08-20 CT keeps clear of the 21:30 / 22:30 nightlies.
 def payroll_reconcile_cron(profile: dict) -> str:
     return f"{int(profile.get('payroll_reconcile_minute', 35))} 8-20 * * *"
+
+
+# Monday payroll Start→Preview (Issue #251) for a store other than Austin, whose
+# `bhaga-payroll-draft` is payroll_draft_scheduler.py. Python no-ops unless the
+# store's biweek closed yesterday. payroll_draft_minute keeps it after Austin's 07:00
+# draft (shared ADP login and OTP).
+def payroll_draft_cron(profile: dict) -> str:
+    return f"{int(profile.get('payroll_draft_minute', 30))} 7 * * 1"
+
+
+def payroll_draft_extra_env(profile: dict) -> dict[str, str]:
+    return {e["name"]: e["value"] for e in payroll_draft_env(profile["store_id"])}
 
 
 # Austin runs these from the webhook against `bhaga`; a Slack store gets its own
@@ -140,10 +154,20 @@ def main(argv: list[str] | None = None) -> int:
                      help="Only create the Slack store's team-pulse / unavailability-reminder schedulers.")
     cli.add_argument("--payroll-reconcile", action="store_true",
                      help="Only create the hourly bhaga-payroll-reconcile-<store> scheduler (any store).")
+    cli.add_argument("--payroll-draft", action="store_true",
+                     help="Only create the Monday bhaga-payroll-draft-<store> scheduler (not Austin).")
     cli.add_argument("--dry-run", action="store_true")
     args = cli.parse_args(argv)
 
     profile = json.loads((PROFILES / f"{args.store}.json").read_text())
+    if args.payroll_draft:
+        if profile.get("bq_dataset", "bhaga") == "bhaga":
+            print("[provision] Austin's draft is bhaga-payroll-draft (payroll_draft_scheduler.py)")
+            return 1
+        ensure_scheduler(profile, schedule=payroll_draft_cron(profile), paused=args.paused,
+                         dry_run=args.dry_run, name=f"bhaga-payroll-draft-{profile['store_id']}",
+                         extra_env=payroll_draft_extra_env(profile))
+        return 0
     if args.payroll_reconcile:
         ensure_scheduler(profile, schedule=payroll_reconcile_cron(profile), paused=args.paused,
                          dry_run=args.dry_run, name=f"bhaga-payroll-reconcile-{profile['store_id']}",

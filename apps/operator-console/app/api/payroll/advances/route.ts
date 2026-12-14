@@ -7,7 +7,11 @@ import { canSection } from "@/lib/access/policy";
 import { currentStore } from "@/lib/config/current-store";
 import { FEATURES } from "@/lib/config/features";
 import { employeeAdvance, listCanonicalEmployees } from "@/lib/bq/queries";
-import { addEmployeeAdvance, addEmployeeAdvanceFiles } from "@/lib/bq/writes";
+import {
+  addEmployeeAdvance,
+  addEmployeeAdvanceFiles,
+  removeEmployeeAdvanceFiles,
+} from "@/lib/bq/writes";
 import {
   MAX_ADVANCE_FILE_BYTES,
   MAX_ADVANCE_FILES,
@@ -81,9 +85,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, advanceId });
     }
 
+    const removeUris = form.getAll("removeUris").map(String);
+    const toRemove = (current?.attachments ?? []).filter((a) => removeUris.includes(a.uri));
     const problems = [
       ...(current ? advanceEditProblems(current, details, known) : detailProblems(details, known)),
       ...fileProblems,
+      ...(toRemove.length !== removeUris.length ? ["That file is not on this advance."] : []),
     ];
     if (problems.length) {
       const locked = problems.includes(LOCKED_MESSAGE);
@@ -95,6 +102,7 @@ export async function POST(req: NextRequest) {
     if (files.length) {
       await addEmployeeAdvanceFiles(store, advanceId, await uploadAdvanceFiles(store, advanceId, files), by);
     }
+    await removeEmployeeAdvanceFiles(store, advanceId, toRemove, by);
     revalidatePath("/payroll");
     return NextResponse.json({ ok: true, advanceId });
   } catch (e) {

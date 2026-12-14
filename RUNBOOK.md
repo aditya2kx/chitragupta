@@ -250,12 +250,17 @@ BHAGA_BQ_DATASET=bhaga_houston BHAGA_FIRESTORE_COLLECTION=runs_houston \
 | Target | same `:run` URI as `bhaga-nightly`, body overrides `BHAGA_PAYROLL_DRAFT_ONLY=1` + `BHAGA_ADP_PAYROLL_DRAFT=1` (never set those on the Cloud Run Job default env) |
 | Skip | Python no-ops unless `refresh_date == closed period_end + 1` (mid-biweek Mondays exit 0) |
 
+Other stores get their own job, `bhaga-payroll-draft-<store>` at 07:`payroll_draft_minute` (store profile,
+default 30) so two ADP drafts don't run at once: `python3 -m agents.bhaga.scripts.provision_store --store
+houston --payroll-draft` (Houston: `30 7 * * 1`, created 2026-12-13, Issue #623).
+
 ```bash
 # Inspect / pause / resume
 gcloud scheduler jobs describe bhaga-nightly --location=us-central1
 gcloud scheduler jobs pause   bhaga-nightly --location=us-central1
 gcloud scheduler jobs resume  bhaga-nightly --location=us-central1
 gcloud scheduler jobs describe bhaga-payroll-draft --location=us-central1
+gcloud scheduler jobs describe bhaga-payroll-draft-houston --location=us-central1
 ```
 
 ### Wage advances — recovered through ADP's Advance deduction (Issue #623)
@@ -264,8 +269,10 @@ Money paid to an employee outside ADP (e.g. a Zelle advance) is recorded on `/pa
 (employee, amount, date paid, method, proof screenshots / PDF). Rows land in `employee_advances`, proof in
 `employee_advance_files` + private bucket `gs://jarvis-payroll-advance-docs/<store>/<advance_id>/`
 (provisioned by `apps/operator-console/scripts/provision_advance_docs.sh`; the console SA can create and
-read, never delete). **Edit** on a row changes the details, adds proof, or deletes the advance. Edits and
-deletes are new versions of the row (`deleted = TRUE`), so history stays. Once a payroll draft has finished
+read, never delete). **Edit** on a row changes the details, adds or removes proof files, or deletes the
+advance. Edits and deletes are new versions of the row (`deleted = TRUE`; a removed file is an
+`employee_advance_files` row with `removed = TRUE`, the object stays in the bucket), so history stays. The
+per-employee table shows an **Advance (deducted)** column for the period that carries each advance. Once a payroll draft has finished
 after ADP received the advance, that payroll carries the deduction: the amount and employee are locked and
 it can't be deleted (date, method, note and proof stay editable). Before that, a lower total or a delete
 lowers or stops the ADP deduction on the next draft, but only while ADP's Goal balance shows nothing repaid.

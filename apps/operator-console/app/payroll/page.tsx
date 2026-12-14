@@ -66,6 +66,9 @@ import type {
   EmployeeAdvanceRow,
 } from "@/lib/bq/queries";
 import type { PayrollRowWithSolo } from "@/lib/payroll/solo-premium";
+import { advancesForPeriod } from "@/lib/payroll/advances";
+
+type PayrollTableRow = PayrollRowWithSolo & { advance_cents: number | null };
 
 export const dynamic = "force-dynamic";
 
@@ -294,7 +297,17 @@ export default async function PayrollPage({
       ? payPeriodKey(selectedPeriodStart, periodEnd)
       : "";
 
-  const periodColumns: ColumnDef<PayrollRowWithSolo>[] = [
+  // Wage advances recovered on this payroll (#623): a deduction after gross, so
+  // Est. total stays comparable to the ADP Preview gross.
+  const periodAdvances = selectedPeriodStart
+    ? advancesForPeriod(advances, periodOptions, selectedPeriodStart)
+    : new Map<string, number>();
+  const tableRows: PayrollTableRow[] = displayRows.map((r) => {
+    const cents = periodAdvances.get(r.employee);
+    return { ...r, advance_cents: cents ? -cents : null };
+  });
+
+  const periodColumns: ColumnDef<PayrollTableRow>[] = [
     { accessorKey: "employee", header: "Employee" },
     { accessorKey: "wage_rate_dollars", header: "Rate", meta: { format: { kind: "dollars" } } },
     // OT and solo are slices of Total hours, not additions to it. Labelled
@@ -350,6 +363,15 @@ export default async function PayrollPage({
       meta: { format: { kind: "perks" }, wrap: true },
     },
     { accessorKey: "est_total_pay", header: "Est. total", meta: { format: { kind: "dollars" } } },
+    ...(periodAdvances.size
+      ? [
+          {
+            accessorKey: "advance_cents",
+            header: "Advance (deducted)",
+            meta: { format: { kind: "cents" as const } },
+          } satisfies ColumnDef<PayrollTableRow>,
+        ]
+      : []),
     ...(compareToAdp
       ? [
           {
@@ -578,7 +600,7 @@ export default async function PayrollPage({
               </h2>
               <DataTable
                 columns={periodColumns}
-                data={displayRows}
+                data={tableRows}
                 pinLeft={["employee"]}
               />
               <p className="text-xs text-muted-foreground">
@@ -588,6 +610,14 @@ export default async function PayrollPage({
                     ? "No Earnings & Hours rows yet — ADP paycheck diffs are hidden until that scrape, not shown as Not on ADP."
                     : "Wage vs ADP and Bonus vs ADP compare our estimate to Earnings & Hours. $0.00 = match. “Not on ADP” means they punched here but had no paycheck line that period (not a rate bug)."}
               </p>
+              {periodAdvances.size ? (
+                <p className="text-xs text-muted-foreground">
+                  Advance (deducted) is a wage advance coming out of this check through
+                  ADP&apos;s Advance deduction. It is taken after gross, so Est. total and
+                  the ADP Preview gross don&apos;t change; take-home pay is lower by this
+                  amount (ADP carries any part the check can&apos;t cover to the next one).
+                </p>
+              ) : null}
               {showSolo ? (
                 <p className="text-xs text-muted-foreground">
                   Solo hrs are hours worked as the only person <em>in the shop</em> (a

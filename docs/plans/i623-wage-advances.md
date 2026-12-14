@@ -13,6 +13,7 @@ Option A: the advance is recorded once on `/payroll` (like a bonus), with proof 
 - E3 Dec 18 Houston draft Preview shows Advance −$150 for Ariel with gross unchanged (after the Mon 07:00 CT draft).
 - E4 `/payroll` screenshot demoed to the operator before the PR.
 - E5 (operator, 2026-12-13 demo): proof viewable later; edit every detail and delete before payroll; once a payroll has the advance, amount / employee / delete are locked but proof and description stay editable. Route e2e against a scratch dataset (create, edit, add proof later, open proof, lock refusals, delete, history kept).
+- E6 (operator, second demo): several proof files per pick and across picks, remove a saved file (Undo before Save), an **Advance (deducted)** column in the per-employee table for the period that carries it, and the Houston Monday draft scheduled (`bhaga-payroll-draft-houston`, `30 7 * * 1`, window 11/30–12/13 verified for Dec 14). Scratch e2e 17/17 including file removal.
 
 Evidence tier: unit-only
 waiver: the change writes a real ADP profile and the sandbox has no ADP profile surface; E2 and E3 are live prod reads of the one real advance instead.

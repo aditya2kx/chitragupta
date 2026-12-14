@@ -785,6 +785,24 @@ export async function addEmployeeAdvance(row: {
   );
 }
 
+/** Hide proof files from an advance: a new row per uri with removed = TRUE (the object stays). */
+export async function removeEmployeeAdvanceFiles(
+  store: string,
+  advanceId: string,
+  files: { uri: string; filename: string }[],
+  by: string,
+): Promise<void> {
+  if (!files.length) return;
+  await mutate(
+    `INSERT INTO ${fq("employee_advance_files")}
+       (store, advance_id, uri, filename, added_by, added_at, removed)
+     SELECT @store, @advance_id, JSON_VALUE(f, '$.uri'), JSON_VALUE(f, '$.filename'),
+       @by, CURRENT_TIMESTAMP(), TRUE
+     FROM UNNEST(JSON_QUERY_ARRAY(@files)) AS f`,
+    { store, advance_id: advanceId, files: JSON.stringify(files), by },
+  );
+}
+
 export async function addEmployeeAdvanceFiles(
   store: string,
   advanceId: string,

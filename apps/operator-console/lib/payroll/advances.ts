@@ -1,3 +1,23 @@
+/**
+ * Cents to be deducted per employee on the payroll for ``periodStart``: an advance
+ * belongs to the payroll that picked it up, or before that to the period it was
+ * recorded in (the next draft after it was recorded is that period's).
+ */
+export function advancesForPeriod(
+  advances: { employee: string; amount_cents: number; recorded_on: string; payroll_period_start: string | null }[],
+  periods: { period_start: string; period_end: string }[],
+  periodStart: string,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const a of advances) {
+    const start =
+      a.payroll_period_start ??
+      periods.find((p) => p.period_start <= a.recorded_on && a.recorded_on <= p.period_end)?.period_start;
+    if (start === periodStart) out.set(a.employee, (out.get(a.employee) ?? 0) + a.amount_cents);
+  }
+  return out;
+}
+
 export interface AdvanceDetails {
   employee: string;
   amountCents: number;

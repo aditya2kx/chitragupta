@@ -8,7 +8,9 @@
 --                             wins, so superseded versions stay as history.
 -- employee_advance_files      proof for an advance (payment screenshot, the
 --                             employee's agreement) as gs:// objects; insert-only,
---                             so files can be added after the advance.
+--                             so files can be added after the advance. Removing
+--                             one is a new row for the same uri with removed =
+--                             TRUE (latest per uri wins; the object is kept).
 -- employee_advance_adp_sync   one row per attempt to set an employee's ADP
 --                             Advance goal, insert-only. goal_cents is the total
 --                             of that employee's advances; ADP keeps the goal
@@ -39,7 +41,8 @@ CREATE TABLE IF NOT EXISTS `jarvis-bhaga-prod.bhaga.employee_advance_files` (
   content_type STRING,
   size_bytes INT64,
   added_by STRING,
-  added_at TIMESTAMP NOT NULL
+  added_at TIMESTAMP NOT NULL,
+  removed BOOL
 );
 
 CREATE TABLE IF NOT EXISTS `jarvis-bhaga-prod.bhaga.employee_advance_adp_sync` (

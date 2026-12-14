@@ -4,6 +4,8 @@
   "display_name": "Houston",
   "payroll_reconcile_minute": 50,
   "_doc_payroll_reconcile_minute": "Minute past each hour (08-20 CT) for bhaga-payroll-reconcile-houston. Offset from Austin's :35 so the two stores' ADP sign-ins (one shared login and OTP) never start together.",
+  "payroll_draft_minute": 30,
+  "_doc_payroll_draft_minute": "Minute past 07:00 CT Monday for bhaga-payroll-draft-houston (payroll Start→Preview the day after the biweek closes). After Austin's 07:00 draft so the shared ADP login and OTP never overlap.",
   "opening_date": "2026-11-23",
   "_doc_opening_date": "Before this date an empty square_transactions is expected (pre-opening payroll only); materialize skips instead of failing.",
   "legal_entity": "",

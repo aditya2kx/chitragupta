@@ -36,6 +36,18 @@ def test_payroll_reconcile_scheduler_works_for_austin_too():
     ]
 
 
+def test_houston_gets_its_own_monday_payroll_draft_after_austins():
+    calls = []
+    with mock.patch.object(ps, "ensure_scheduler", lambda profile, **kw: calls.append(kw)):
+        assert ps.main(["--store", "houston", "--payroll-draft", "--dry-run"]) == 0
+        assert ps.main(["--store", "palmetto", "--payroll-draft", "--dry-run"]) == 1
+    [kw] = calls
+    assert (kw["name"], kw["schedule"]) == ("bhaga-payroll-draft-houston", "30 7 * * 1")
+    assert kw["extra_env"]["BHAGA_PAYROLL_DRAFT_ONLY"] == "1"
+    assert kw["extra_env"]["BHAGA_ADP_PAYROLL_DRAFT"] == "1"
+    assert kw["extra_env"]["BHAGA_STORE"] == "houston"
+
+
 def test_run_body_carries_extra_env():
     profile = json.loads((ps.PROFILES / "palmetto.json").read_text())
     c = ps.run_request_body(profile, extra_env={"BHAGA_PAYROLL_RECONCILE": "1"})["overrides"]["containerOverrides"][0]

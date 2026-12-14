@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { XIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   Sheet,
@@ -49,14 +50,19 @@ export function AdvanceDrawer({
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(initial);
   const [files, setFiles] = useState<File[]>([]);
+  const [removeUris, setRemoveUris] = useState<string[]>([]);
   const [pending, setPending] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [status, setStatus] = useState<{ text: string; error: boolean } | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const set = (patch: Partial<ReturnType<typeof initial>>) => setForm((f) => ({ ...f, ...patch }));
+  const toggleRemove = (uri: string) =>
+    setRemoveUris((u) => (u.includes(uri) ? u.filter((x) => x !== uri) : [...u, uri]));
 
   function reset() {
     setForm(initial());
     setFiles([]);
+    setRemoveUris([]);
     setConfirmDelete(false);
     setStatus(null);
   }
@@ -81,6 +87,7 @@ export function AdvanceDrawer({
       fd.set("method", form.method);
       fd.set("note", form.note.trim());
       for (const f of files) fd.append("files", f);
+      for (const uri of removeUris) fd.append("removeUris", uri);
     }
     setPending(true);
     setStatus({ text: intent === "delete" ? "Deleting…" : "Saving…", error: false });
@@ -183,38 +190,74 @@ export function AdvanceDrawer({
               </SelectContent>
             </Select>
           </div>
-          {advance?.attachments.length ? (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-sm font-medium">Proof on file</span>
-              <ul className="flex flex-col gap-1 text-sm">
-                {advance.attachments.map((a) => (
-                  <li key={a.uri}>
-                    <a
-                      href={`/api/payroll/advances/file?uri=${encodeURIComponent(a.uri)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-primary underline-offset-4 hover:underline"
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="adv-files">Proof (screenshots or PDF)</Label>
+            {advance?.attachments.length || files.length ? (
+              <ul className="flex flex-col divide-y rounded-md border text-sm">
+                {advance?.attachments.map((a) => {
+                  const removing = removeUris.includes(a.uri);
+                  return (
+                    <li key={a.uri} className="flex min-h-11 items-center gap-2 px-3 sm:min-h-9">
+                      <a
+                        href={`/api/payroll/advances/file?uri=${encodeURIComponent(a.uri)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`flex-1 truncate underline-offset-4 hover:underline ${
+                          removing ? "text-muted-foreground line-through" : "text-primary"
+                        }`}
+                      >
+                        {a.filename}
+                      </a>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-9 sm:min-h-7"
+                        onClick={() => toggleRemove(a.uri)}
+                      >
+                        {removing ? "Undo" : "Remove"}
+                      </Button>
+                    </li>
+                  );
+                })}
+                {files.map((f, i) => (
+                  <li key={`${f.name}-${i}`} className="flex min-h-11 items-center gap-2 px-3 sm:min-h-9">
+                    <span className="flex-1 truncate">{f.name}</span>
+                    <span className="text-xs text-muted-foreground">new</span>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Remove ${f.name}`}
+                      onClick={() => setFiles((all) => all.filter((_, j) => j !== i))}
                     >
-                      {a.filename}
-                    </a>
+                      <XIcon />
+                    </Button>
                   </li>
                 ))}
               </ul>
-            </div>
-          ) : null}
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="adv-files">
-              {editing ? "Add proof (screenshots or PDF)" : "Proof (screenshots or PDF)"}
-            </Label>
-            <Input
+            ) : null}
+            <input
+              ref={picker}
               id="adv-files"
               type="file"
               multiple
               accept="image/*,application/pdf"
-              onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
+              className="hidden"
+              onChange={(e) => {
+                const picked = Array.from(e.target.files ?? []);
+                setFiles((all) => [...all, ...picked]);
+                e.target.value = "";
+              }}
             />
+            <Button
+              variant="outline"
+              className="min-h-11 w-full sm:min-h-9"
+              onClick={() => picker.current?.click()}
+            >
+              Add files…
+            </Button>
             <p className="text-xs text-muted-foreground">
-              The payment and the employee agreeing to repay it from their next check.
+              The payment and the employee agreeing to repay it from their next check. Pick as many
+              as you need, a few at a time if you like.
             </p>
           </div>
           <div className="flex flex-col gap-1.5">
