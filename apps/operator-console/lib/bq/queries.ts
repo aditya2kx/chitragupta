@@ -3252,6 +3252,83 @@ export function recognitionBonuses(store: string, periods = 4): Promise<Recognit
   );
 }
 
+// employee_advances + employee_advance_adp_sync (migration 108, Issue #623).
+// Each advance is its latest version (edits and deletes are new rows).
+// adp_status is per employee: in_adp once ADP's Advance goal equals the total
+// of their advances; next_draft until the draft sets it; failed when it tried.
+// locked: a payroll draft finished after ADP got this advance, so that payroll
+// already carries the deduction — amount, employee and delete are frozen.
+export interface EmployeeAdvanceRow {
+  advance_id: string;
+  employee: string;
+  amount_cents: number;
+  paid_on: string;
+  method: string | null;
+  note: string | null;
+  attachments: { uri: string; filename: string }[];
+  created_by: string | null;
+  adp_status: "in_adp" | "next_draft" | "failed";
+  adp_balance_cents: number | null;
+  locked: boolean;
+}
+
+export function employeeAdvances(store: string): Promise<EmployeeAdvanceRow[]> {
+  return q<EmployeeAdvanceRow>(
+    `WITH v AS (
+       SELECT *, MIN(created_at) OVER (PARTITION BY advance_id) AS first_at
+       FROM ${fq("employee_advances")} WHERE store = @store
+       QUALIFY ROW_NUMBER() OVER (PARTITION BY advance_id ORDER BY created_at DESC) = 1
+     ),
+     a AS (SELECT * FROM v WHERE NOT IFNULL(deleted, FALSE)),
+     t AS (SELECT employee, SUM(amount_cents) AS total_cents FROM a GROUP BY employee),
+     s AS (
+       SELECT employee, goal_cents, status, adp_balance_cents
+       FROM ${fq("employee_advance_adp_sync")} WHERE store = @store
+       QUALIFY ROW_NUMBER() OVER (PARTITION BY employee ORDER BY synced_at DESC) = 1
+     ),
+     in_adp AS (
+       SELECT a.advance_id, MIN(x.synced_at) AS in_adp_at
+       FROM a JOIN ${fq("employee_advance_adp_sync")} x
+         ON x.store = @store AND x.employee = a.employee AND x.goal_cents > 0
+        AND x.status IN ('applied', 'current') AND x.synced_at >= a.first_at
+       GROUP BY a.advance_id
+     ),
+     locked AS (
+       SELECT DISTINCT i.advance_id
+       FROM in_adp i JOIN ${fq("payroll_draft_runs")} r
+         ON r.store = @store AND r.status = 'ok' AND r.finished_at_utc > i.in_adp_at
+     ),
+     f AS (
+       SELECT advance_id, ARRAY_AGG(STRUCT(uri, filename) ORDER BY added_at) AS attachments
+       FROM ${fq("employee_advance_files")} WHERE store = @store GROUP BY advance_id
+     )
+     SELECT a.advance_id, a.employee, a.amount_cents, CAST(a.paid_on AS STRING) AS paid_on,
+       a.method, a.note, IFNULL(f.attachments, []) AS attachments, a.created_by,
+       CASE
+         WHEN s.goal_cents = t.total_cents AND s.status IN ('applied', 'current') THEN 'in_adp'
+         WHEN s.goal_cents = t.total_cents THEN 'failed'
+         ELSE 'next_draft'
+       END AS adp_status,
+       IF(s.status = 'current' AND s.goal_cents = t.total_cents, s.adp_balance_cents, NULL)
+         AS adp_balance_cents,
+       l.advance_id IS NOT NULL AS locked
+     FROM a
+     JOIN t USING (employee)
+     LEFT JOIN s USING (employee)
+     LEFT JOIN f USING (advance_id)
+     LEFT JOIN locked l USING (advance_id)
+     ORDER BY a.paid_on DESC, a.first_at DESC`,
+    { store },
+  );
+}
+
+export async function employeeAdvance(
+  store: string,
+  advanceId: string,
+): Promise<EmployeeAdvanceRow | null> {
+  return (await employeeAdvances(store)).find((a) => a.advance_id === advanceId) ?? null;
+}
+
 // ── Plaid Accounting (Issue #158, migration 037) ──────────────────────────
 
 export interface PlaidItemRow {

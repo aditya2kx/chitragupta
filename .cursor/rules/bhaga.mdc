@@ -92,6 +92,10 @@ to the Model Google Sheet. Named after the Vedic Aditya whose name means *the ap
    once, read back, never auto-retry (`RUNBOOK.md` § Missing punches). `applied` means the punch
    is in the Timecard export too (Issue #358): only the read-only download repeats; a fix still
    missing is `not_in_hours`, locked, and flagged on `/labor` + `/payroll` until a sync loads it.
+   Issue #623: before each draft starts, the employee-profile **Advance** deduction is set to the
+   total recorded on `/payroll` (Dollar, goal amount; ADP stops at the goal) — Save once, read back,
+   never lower a goal, failures don't stop the draft (`BHAGA_ADP_ADVANCE_WRITE=0` kills it;
+   `RUNBOOK.md` § Wage advances).
    Issue #337: the ADP **schedule** write is operator-clicked and flagged
    (`FEATURES.adpScheduleWrite` / `CONSOLE_ADP_SCHEDULE_WRITE`): **Save to ADP as drafts**
    (Team Schedule Create shift / Create open shift → Save as draft) and a separate

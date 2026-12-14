@@ -19,7 +19,7 @@ additive and reached through its own commands, so both can be used side by side.
 | Claude review | normal | normal — the actor is the bot, as on the Mac |
 | Build cost → BQ | `pr_cost_ledger.py capture-build` from transcripts | PR body line `Cursor-Agent: <bc-id> model=<model-id>` (add `prs=<a>,<b>` when one agent built several PRs — the cost splits by diff size; one line per agent when a later agent continues the PR); `pr-cost-gate.yml` prices the agent's `/usage` |
 | Build cost on the PR | `pr-cost-gate.yml` upserts a sticky **Dev cost** comment on every push (`pr_cost_ledger.py summary`: one row per build session / Cloud Agent, Claude review runs, total so far) | same |
-| Ad-hoc logins (portals, Cloud Shell, vendor dashboards) | Keychain + `user-playwright` | 1Password vault `Shared with Bots` via `skills/vault` (`type` into the focused field — never printed) |
+| Ad-hoc logins (portals, Cloud Shell, vendor dashboards) | Keychain + `user-playwright`, which drives the operator's real Chrome profile (its sessions and Google Password Manager) through the Playwright MCP Bridge extension. `~/.cursor/mcp.json` runs `skills/browser/chrome_profile_mcp.py` with `JARVIS_CHROME_PROFILE_EMAIL=<account>`: it finds the profile signed in as that account and starts `@playwright/mcp --extension` on it, token from Keychain (`-s jarvis -a PLAYWRIGHT_MCP_EXTENSION_TOKEN`; copy it from the extension's manage page). One MCP entry per account | 1Password vault `Shared with Bots` via `skills/vault` (`type` into the focused field — never printed) |
 | Babysit | `dev_event_listener` + hooks | subscribe to the PR's review/CI events; `@cursor` comments reach the agent |
 
 Why the Mac cannot be disturbed: `new_requirement.py` and the Mac listener are unchanged, and only

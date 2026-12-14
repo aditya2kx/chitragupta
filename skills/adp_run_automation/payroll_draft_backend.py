@@ -3047,6 +3047,30 @@ def _click_delete_in_progress(page) -> bool:
     return False
 
 
+def _sync_advance_deductions(page, *, store: str) -> dict[str, str]:
+    """Set ADP Advance goals from /payroll advances before payroll reads profiles (#623).
+
+    Profile deductions are copied into a payroll when it starts, so this runs
+    first. A failure is breadcrumbed and never blocks the draft.
+    """
+    from skills.adp_run_automation import advance_deduction_backend as adv  # noqa: PLC0415
+
+    if not adv.advance_write_enabled():
+        print("[adp_advance] SKIPPED — BHAGA_ADP_ADVANCE_WRITE=0")
+        return {}
+    try:
+        goals = adv.pending_goals(adv.advance_goals(store), adv.last_synced_goals(store))
+        if not goals:
+            return {}
+        statuses = adv.sync_advances(page, store=store, goals=goals, apply=True)
+        adv.close_profile(page)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[adp_advance] BREADCRUMB advance_sync_failed store={store} {exc!r}")
+        return {"_error": repr(exc)}
+    print(f"[adp_advance] BREADCRUMB advance_sync store={store} {statuses}")
+    return statuses
+
+
 def run_live_preview(
     *,
     store: str,
@@ -3092,6 +3116,7 @@ def run_live_preview(
         headed=headed,
         slow_mo_ms=50 if headed else 0,
     ) as (_ctx, page):
+        advances = _sync_advance_deductions(page, store=store)
         _open_payroll_home(page)
         payroll_home_url = page.url
         shots.append(screenshot_preview(page, "home"))
@@ -3334,6 +3359,7 @@ def run_live_preview(
         "preview_url": preview_url,
         "preview_hours": preview_hours,
         "preview_gross": preview_gross,
+        "advances": advances,
     }
 
 

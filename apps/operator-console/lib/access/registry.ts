@@ -68,6 +68,7 @@ export const ACCESS_PAGES = [
       { id: "adp-draft", label: "ADP payroll draft" },
       { id: "tip-exemptions", label: "Tip exemptions" },
       { id: "perks", label: "Reimbursements" },
+      { id: "advances", label: "Wage advances" },
       { id: "recognition", label: "Recognition bonuses" },
       { id: "review-bonuses", label: "Google review bonuses" },
     ],

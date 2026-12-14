@@ -752,6 +752,57 @@ export async function addEmployeePerk(
   );
 }
 
+/** Issue #623 — insert-only; the draft sets the ADP Advance goal from the total. */
+export async function addEmployeeAdvance(row: {
+  store: string;
+  advanceId: string;
+  employee: string;
+  amountCents: number;
+  paidOn: string;
+  method: string;
+  note: string;
+  by: string;
+  deleted?: boolean;
+}): Promise<void> {
+  // Each call is a new version of the advance (edit, or delete = TRUE); latest wins.
+  await mutate(
+    `INSERT INTO ${fq("employee_advances")}
+       (store, advance_id, employee, amount_cents, paid_on, method, note, created_by, created_at,
+        deleted)
+     VALUES (@store, @advance_id, @employee, @cents, @paid_on, @method, @note, @by,
+       CURRENT_TIMESTAMP(), @deleted)`,
+    {
+      store: row.store,
+      advance_id: row.advanceId,
+      employee: row.employee,
+      cents: intParam(row.amountCents),
+      paid_on: dateParam(row.paidOn),
+      method: row.method,
+      note: row.note,
+      by: row.by,
+      deleted: row.deleted ?? false,
+    },
+  );
+}
+
+export async function addEmployeeAdvanceFiles(
+  store: string,
+  advanceId: string,
+  files: { uri: string; filename: string; content_type: string; size_bytes: number }[],
+  by: string,
+): Promise<void> {
+  if (!files.length) return;
+  await mutate(
+    `INSERT INTO ${fq("employee_advance_files")}
+       (store, advance_id, uri, filename, content_type, size_bytes, added_by, added_at)
+     SELECT @store, @advance_id, JSON_VALUE(f, '$.uri'), JSON_VALUE(f, '$.filename'),
+       JSON_VALUE(f, '$.content_type'), CAST(JSON_VALUE(f, '$.size_bytes') AS INT64),
+       @by, CURRENT_TIMESTAMP()
+     FROM UNNEST(JSON_QUERY_ARRAY(@files)) AS f`,
+    { store, advance_id: advanceId, files: JSON.stringify(files), by },
+  );
+}
+
 /** Upsert a linked Plaid Item metadata row (access_token stays in Secret Manager). */
 export async function upsertPlaidItem(
   store: string,

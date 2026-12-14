@@ -15,6 +15,7 @@ import {
   laborPunchGaps,
   soloCoverageGap,
   soloPremiumDeltaDollars,
+  employeeAdvances,
 } from "@/lib/bq/queries";
 import { formatCents, formatDate, formatDollars, formatHours } from "@/lib/format";
 import { storeDisplayName } from "@/lib/config/stores";
@@ -29,6 +30,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { TrainingQuickAdd } from "@/components/drawers/TrainingQuickAdd";
 import { RecognitionDrawer } from "@/components/drawers/RecognitionDrawer";
 import { PerkDrawer } from "@/components/drawers/PerkDrawer";
+import { AdvanceDrawer } from "@/components/drawers/AdvanceDrawer";
+import { AdvancesTable } from "@/components/payroll/AdvancesTable";
 import { TipExemptionsEditor } from "@/components/drawers/TipExemptionsEditor";
 import { FEATURES } from "@/lib/config/features";
 import { currentStore } from "@/lib/config/current-store";
@@ -60,6 +63,7 @@ import type {
   PayPeriodOption,
   PayrollSoloPremiumRow,
   PunchFixNotInHoursRow,
+  EmployeeAdvanceRow,
 } from "@/lib/bq/queries";
 import type { PayrollRowWithSolo } from "@/lib/payroll/solo-premium";
 
@@ -134,6 +138,7 @@ export default async function PayrollPage({
   let periodOptions: PayPeriodOption[] = [];
   let reviews: ReviewBonusDetailRow[] = [];
   let recognitions: RecognitionBonusRow[] = [];
+  let advances: EmployeeAdvanceRow[] = [];
   let shifts: AdpShiftRow[] = [];
   let exemptions: TipExemptionRow[] = [];
   let employees: string[] = [];
@@ -150,10 +155,12 @@ export default async function PayrollPage({
       listPayPeriodsWithPaidStatus(6),
       reviewBonusDetail(30),
       recognitionBonuses(store, 2),
+      can("advances") ? employeeAdvances(store) : Promise.resolve([]),
     ]);
     periodOptions = settled[0];
     reviews = settled[1];
     recognitions = settled[2];
+    advances = settled[3];
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
@@ -462,6 +469,9 @@ export default async function PayrollPage({
                 employees={employees}
               />
             ) : null}
+            {FEATURES.writeAdvances && can("advances") ? (
+              <AdvanceDrawer employees={employees} today={chicagoTodayIso()} />
+            ) : null}
             <ManageAccess page="payroll" />
           </>
         }
@@ -636,6 +646,23 @@ export default async function PayrollPage({
               periodLabel={periodLabel}
               refreshRunning={refreshRunning}
             />
+          ) : null}
+
+          {can("advances") && (FEATURES.writeAdvances || advances.length) ? (
+            <div className="flex flex-col gap-2" data-testid="wage-advances">
+              <h2 className="text-sm font-semibold text-foreground">Wage advances</h2>
+              <AdvancesTable
+                rows={advances}
+                employees={employees}
+                today={chicagoTodayIso()}
+                canEdit={FEATURES.writeAdvances}
+              />
+              <p className="text-xs text-muted-foreground">
+                Paid outside ADP and recovered through each person&apos;s ADP Advance
+                deduction: the next draft sets it to their total, it comes out of their
+                next paycheck, and ADP stops once it is repaid.
+              </p>
+            </div>
           ) : null}
 
           {can("review-bonuses") ? (

@@ -25,6 +25,12 @@ export const FEATURES = {
   writeRecognition: true,
   /** Issue #267 — mileage/gym/cert MERGE into employee_perks (period or recurring). */
   writePerks: true,
+  /**
+   * Issue #623 — wage advances paid outside ADP (Zelle) with proof files. The
+   * payroll draft sets each employee's ADP Advance deduction goal from them
+   * (kill switch for that ADP write: BHAGA_ADP_ADVANCE_WRITE=0 on the job).
+   */
+  writeAdvances: true,
   writeRestock: true,
   /**
    * Issue #194 — per-day force include/exclude on Base usage audit table.
