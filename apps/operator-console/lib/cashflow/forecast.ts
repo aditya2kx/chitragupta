@@ -83,6 +83,8 @@ export interface CashLine {
   narrow?: string;
   estimateId?: string;
   ruleId?: string;
+  /** A bill or a category's other spend the planner can set a month's dollars for (`Levers.spend`). */
+  spendKey?: string;
 }
 
 export interface MonthBand {
@@ -209,6 +211,10 @@ export interface Levers {
   ticket?: Partial<Record<StoreId, number>>;
   /** Store → food and supplies (other than HQ tubs) as a % of sales, in place of its own lately. */
   foodPct?: Partial<Record<StoreId, number>>;
+  /** Store → food and supplies (other than HQ tubs), dollars a week; wins over `foodPct`. */
+  foodWeekly?: Partial<Record<StoreId, number>>;
+  /** Store → a line's `spendKey` → dollars a month (a part month pays its share). */
+  spend?: Partial<Record<StoreId, Record<string, number>>>;
   /** Store → month → labor for that month's days not yet worked, in place of the schedule and the cap. */
   labor?: Partial<Record<StoreId, Record<string, LaborLever>>>;
 }
@@ -918,6 +924,7 @@ export function cashflowForecast(input: ForecastInput): Forecast {
           source: "detected",
           basis: `Weekly: ${n} ${WEEKDAYS[wd]} charges × about $${Math.round(Math.abs(charge)).toLocaleString("en-US")} (last month's typical charge)`,
           narrow: `Confirm ${name} as a rule`,
+          spendKey: `bill:${key}`,
         });
       }
       continue;
@@ -937,6 +944,7 @@ export function cashflowForecast(input: ForecastInput): Forecast {
         source: "detected",
         basis: `Seen in ${seen.length} of the last ${recent.length} months; average, around day ${day}`,
         narrow: `Confirm ${name} as a rule`,
+        spendKey: `bill:${key}`,
       });
     }
   }
@@ -1154,9 +1162,30 @@ export function cashflowForecast(input: ForecastInput): Forecast {
     return `${(Math.abs(ratio) * 100).toFixed(1)}% of ${dollars(sales)} forecast sales — ${lately}${top ? `. Biggest: ${top}` : ""}`;
   };
   const food = levers.foodPct?.[store];
-  const foodScale = food != null ? food / 100 / (sum(Object.values(ratios.cogs).map((r) => -r.ratio)) || 1) : 1;
+  const cogsTotal = sum(Object.values(ratios.cogs).map((r) => -r.ratio)) || 1;
+  const foodScale = food != null ? food / 100 / cogsTotal : 1;
+  const weekly = levers.foodWeekly?.[store];
   for (const m of monthsAhead) {
     const s = salesOf(m);
+    if (weekly != null) {
+      const total = (weekly * daysLeft(m)) / 7;
+      for (const [sub, r0] of Object.entries(ratios.cogs)) {
+        const amount = (total * r0.ratio) / cogsTotal;
+        push({
+          id: `cogs:${sub}:${m}`,
+          date: mid(m),
+          amount,
+          sd: Math.abs(amount) * 0.1,
+          categoryId: sub === RESTAURANT_SUPPLIES ? "logistics_facilities_store_ops" : INVENTORY,
+          subcategoryId: sub,
+          name: `${label(sub)} (forecast)`,
+          certainty: "modeled",
+          source: "cogs",
+          basis: `${Math.round((r0.ratio / -cogsTotal) * 100)}% of your ${dollars(-weekly)} a week food and supplies × ${daysLeft(m)} days`,
+        });
+      }
+      continue;
+    }
     for (const [sub, r0] of Object.entries(ratios.cogs)) {
       const r = { ...r0, ratio: r0.ratio * foodScale };
       push({
@@ -1355,7 +1384,24 @@ export function cashflowForecast(input: ForecastInput): Forecast {
         narrow: young
           ? `Open ${daysOpen} days — add rent and regular bills as rules`
           : `Add known ${label(cat).toLowerCase()} spend as estimates`,
+        spendKey: `other:${cat}`,
       });
+    }
+  }
+
+  // A bill or other spend set to dollars a month: that month's lines scale to it.
+  for (const [key, perMonth] of Object.entries(levers.spend?.[store] ?? {})) {
+    for (const m of monthsAhead) {
+      const group = lines.filter((l) => l.spendKey === key && l.month === m);
+      const was = sum(group.map((l) => l.amount));
+      if (Math.abs(was) < 0.005) continue;
+      const scale = (-perMonth * daysLeft(m)) / daysIn(m) / was;
+      for (const l of group) {
+        l.amount = round2(l.amount * scale);
+        l.sd = round2(l.sd * Math.min(1, scale));
+        l.shock = undefined;
+        l.basis = `Your ${dollars(-perMonth)} a month${daysLeft(m) < daysIn(m) ? ` × ${daysLeft(m)} of ${daysIn(m)} days` : ""} — the forecast had ${dollars(was)} (${l.basis})`;
+      }
     }
   }
 
@@ -1539,6 +1585,36 @@ export function foodPctOf(input: ForecastInput): number {
   return sum(Object.values(ratios.cogs).map((r) => -r.ratio)) * 100;
 }
 
+/** A bill or other spend the planner can set, biggest first: the forecast's average full month without levers. */
+export interface SpendGroup {
+  key: string;
+  name: string;
+  categoryId: string;
+  perMonth: number;
+}
+
+export function spendGroups(forecast: Forecast, today: string, minPerMonth = 100): SpendGroup[] {
+  const full = forecast.months.map((m) => m.month).filter((m) => m > month(today));
+  const byKey = new Map<string, CashLine[]>();
+  for (const l of forecast.lines) if (l.spendKey && full.includes(l.month)) byKey.set(l.spendKey, [...(byKey.get(l.spendKey) ?? []), l]);
+  return [...byKey.entries()]
+    .map(([key, ls]) => ({
+      key,
+      name: ls[0].name.replace(/ \(forecast\)$/, ""),
+      categoryId: ls[0].categoryId,
+      perMonth: -sum(ls.map((l) => l.amount)) / (full.length || 1),
+    }))
+    .filter((g) => g.perMonth >= minPerMonth)
+    .sort((a, b) => b.perMonth - a.perMonth);
+}
+
+/** Food and supplies other than HQ tubs, dollars a week: the forecast's full months without levers. */
+export function foodWeeklyOf(forecast: Forecast, today: string): number {
+  const full = forecast.months.map((m) => m.month).filter((m) => m > month(today));
+  const days = sum(full.map(daysIn));
+  return days ? (-sum(forecast.lines.filter((l) => l.source === "cogs" && full.includes(l.month)).map((l) => l.amount)) * 7) / days : 0;
+}
+
 export type GoalLever = "orders" | "ticket" | "labor" | "food";
 
 export interface GoalResult {
@@ -1579,7 +1655,11 @@ export function solveGoal(
       else if (opts.lever === "ticket") next.ticket = { ...next.ticket, [i.store]: p.get(ms[0])!.ticket * x };
       else if (opts.lever === "labor")
         next.labor = { ...next.labor, [i.store]: Object.fromEntries(ms.map((m) => [m, { kind: "pct" as const, value: x }])) };
-      else next.foodPct = { ...next.foodPct, [i.store]: x };
+      else {
+        next.foodPct = { ...next.foodPct, [i.store]: x };
+        if (next.foodWeekly?.[i.store] != null)
+          next.foodWeekly = Object.fromEntries(Object.entries(next.foodWeekly).filter(([s]) => s !== i.store));
+      }
     }
     return next;
   };

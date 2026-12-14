@@ -8,8 +8,10 @@ import {
   combine,
   demandBase,
   foodPctOf,
+  foodWeeklyOf,
   monthPlan,
   solveGoal,
+  spendGroups,
   type ForecastInput,
   type GoalLever,
   type LaborLever,
@@ -22,6 +24,7 @@ import { cn } from "@/lib/utils";
 
 type Mode = "levers" | "goal";
 type Unit = LaborLever["kind"];
+type FoodUnit = "pct" | "week";
 type Scope = "both" | StoreId;
 
 const storeName = (s: string) => STORE_DISPLAY[s] ?? s;
@@ -168,7 +171,7 @@ function MonthTile({ label, value, base, scale, strong }: { label: string; value
 }
 
 /** Each changed lever's share of the move from the forecast's average month to the plan's, in order. */
-function bridge(inputs: ForecastInput[], levers: Levers, today: string): { label: string; delta: number }[] {
+function bridge(inputs: ForecastInput[], levers: Levers, today: string, names: Map<string, string>): { label: string; delta: number }[] {
   const steps: { label: string; patch: (lv: Levers) => Levers }[] = [];
   for (const i of inputs) {
     const s = i.store;
@@ -180,6 +183,13 @@ function bridge(inputs: ForecastInput[], levers: Levers, today: string): { label
     if (levers.labor?.[s]) steps.push({ label: `${name}labor`, patch: (lv) => ({ ...lv, labor: { ...lv.labor, [s]: levers.labor![s] } }) });
     if (levers.foodPct?.[s] != null)
       steps.push({ label: `${name}food & supplies`, patch: (lv) => ({ ...lv, foodPct: { ...lv.foodPct, [s]: levers.foodPct![s] } }) });
+    if (levers.foodWeekly?.[s] != null)
+      steps.push({ label: `${name}food & supplies`, patch: (lv) => ({ ...lv, foodWeekly: { ...lv.foodWeekly, [s]: levers.foodWeekly![s] } }) });
+    for (const [key, v] of Object.entries(levers.spend?.[s] ?? {}))
+      steps.push({
+        label: `${name}${names.get(`${s}|${key}`) ?? "spend"}`,
+        patch: (lv) => ({ ...lv, spend: { ...lv.spend, [s]: { ...lv.spend?.[s], [key]: v } } }),
+      });
   }
   let lv: Levers = {};
   let prev = averageCashFlow(run(inputs, lv), today);
@@ -217,14 +227,30 @@ export function CashPlanner({
 }) {
   const [mode, setMode] = useState<Mode>("levers");
   const [units, setUnits] = useState<Partial<Record<StoreId, Unit>>>({});
+  const [foodUnits, setFoodUnits] = useState<Partial<Record<StoreId, FoodUnit>>>({});
   const [target, setTarget] = useState(0);
   const [scope, setScope] = useState<Scope>("both");
   const [goalLever, setGoalLever] = useState<GoalLever>("orders");
   const months = now.map((m) => m.month).filter((m) => m > month(today));
   const changed = Object.keys(levers).length > 0;
 
+  const lately = useMemo(
+    () =>
+      new Map(
+        inputs.map((i) => {
+          const f = cashflowForecast({ ...i, levers: {} });
+          return [i.store, { groups: spendGroups(f, today).slice(0, 8), foodWeekly: foodWeeklyOf(f, today) }];
+        }),
+      ),
+    [inputs, today],
+  );
+  const names = useMemo(
+    () => new Map([...lately].flatMap(([s, l]) => l.groups.map((g) => [`${s}|${g.key}`, g.name] as [string, string]))),
+    [lately],
+  );
+
   const deferred = useDeferredValue(levers);
-  const steps = useMemo(() => bridge(inputs, deferred, today), [inputs, deferred, today]);
+  const steps = useMemo(() => bridge(inputs, deferred, today, names), [inputs, deferred, today, names]);
 
   const goalIn = useDeferredValue({ target, scope, goalLever, levers });
   const goal = useMemo(
@@ -251,8 +277,20 @@ export function CashPlanner({
 
   const setStore = <K extends "ordersPerDay" | "labor">(key: K, store: StoreId, value: NonNullable<Levers[K]>[StoreId]) =>
     onChange({ ...levers, [key]: { ...levers[key], [store]: value } });
-  const setOne = <K extends "ticket" | "foodPct">(key: K, store: StoreId, value: number) =>
+  const setOne = <K extends "ticket">(key: K, store: StoreId, value: number) =>
     onChange({ ...levers, [key]: { ...levers[key], [store]: value } });
+  /** Food is set one way at a time: a % of sales or dollars a week. */
+  const setFood = (store: StoreId, unit: FoodUnit, value: number) => {
+    const drop = <T,>(rec: Partial<Record<StoreId, T>> | undefined): Partial<Record<StoreId, T>> =>
+      Object.fromEntries(Object.entries(rec ?? {}).filter(([s]) => s !== store));
+    onChange(
+      unit === "pct"
+        ? { ...levers, foodPct: { ...levers.foodPct, [store]: value }, foodWeekly: drop(levers.foodWeekly) }
+        : { ...levers, foodWeekly: { ...levers.foodWeekly, [store]: value }, foodPct: drop(levers.foodPct) },
+    );
+  };
+  const setSpend = (store: StoreId, key: string, value: number) =>
+    onChange({ ...levers, spend: { ...levers.spend, [store]: { ...levers.spend?.[store], [key]: value } } });
 
   const row = (label: ReactNode, control: ReactNode, cells: ReactNode) => (
     <div className="grid items-start gap-2 py-2" style={cols}>
@@ -357,6 +395,9 @@ export function CashPlanner({
                 const allLabor = unit === "pct" ? plans[0]?.laborPct ?? 0 : plans[0]?.hoursPerWeek ?? 0;
                 const food = foodPctOf({ ...i, levers });
                 const baseFood = foodPctOf({ ...i, levers: {} });
+                const latelyFood = lately.get(i.store)!;
+                const foodUnit: FoodUnit = foodUnits[i.store] ?? (levers.foodWeekly?.[i.store] != null ? "week" : "pct");
+                const weekly = levers.foodWeekly?.[i.store] ?? latelyFood.foodWeekly;
                 const baseLabor = basePlans[0];
                 const storeAvg = averageCashFlow(run([i], levers), today);
                 return (
@@ -460,23 +501,96 @@ export function CashPlanner({
                     )}
                     {row(
                       <span className="font-medium text-foreground">Food &amp; supplies</span>,
-                      <span className="text-muted-foreground">{baseFood.toFixed(1)}% of sales lately · HQ tubs are their own line</span>,
+                      <>
+                        <Segmented<FoodUnit>
+                          label={`${storeName(i.store)} food and supplies as`}
+                          value={foodUnit}
+                          onChange={(u) => setFoodUnits({ ...foodUnits, [i.store]: u })}
+                          options={[
+                            ["pct", "% of sales"],
+                            ["week", "$ a week"],
+                          ]}
+                        />
+                        <span className="text-muted-foreground">
+                          {baseFood.toFixed(1)}% of sales lately, {money(latelyFood.foodWeekly)} a week · HQ tubs are their own line
+                        </span>
+                      </>,
                       span(
-                        <>
-                          <Slider
-                            label={`${storeName(i.store)} food and supplies, % of sales`}
-                            value={food}
-                            min={10}
-                            max={50}
-                            step={0.5}
-                            onChange={(n) => setOne("foodPct", i.store, n)}
-                          />
-                          <span className={cn("w-16 shrink-0 text-right text-sm tabular-nums", levers.foodPct?.[i.store] != null && "font-semibold")}>
-                            {food.toFixed(1)}%
-                          </span>
-                        </>,
+                        foodUnit === "pct" ? (
+                          <>
+                            <Slider
+                              label={`${storeName(i.store)} food and supplies, % of sales`}
+                              value={food}
+                              min={5}
+                              max={50}
+                              step={0.5}
+                              onChange={(n) => setFood(i.store, "pct", n)}
+                            />
+                            <span className={cn("w-16 shrink-0 text-right text-sm tabular-nums", levers.foodPct?.[i.store] != null && "font-semibold")}>
+                              {food.toFixed(1)}%
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Slider
+                              label={`${storeName(i.store)} food and supplies, dollars a week`}
+                              value={weekly}
+                              min={0}
+                              max={Math.max(1000, Math.ceil((latelyFood.foodWeekly * 2) / 100) * 100)}
+                              step={50}
+                              onChange={(n) => setFood(i.store, "week", n)}
+                            />
+                            <div className="w-24 shrink-0">
+                              <Cell
+                                label={`${storeName(i.store)} food and supplies a week`}
+                                value={weekly}
+                                step={50}
+                                set={levers.foodWeekly?.[i.store] != null}
+                                onChange={(n) => setFood(i.store, "week", n)}
+                              />
+                            </div>
+                          </>
+                        ),
                       ),
                     )}
+                    {latelyFood.groups.length ? (
+                      <div className="pt-2 text-xs font-medium text-muted-foreground">Bills &amp; other spend · $ a month</div>
+                    ) : null}
+                    {latelyFood.groups.map((g) => {
+                      const set = levers.spend?.[i.store]?.[g.key];
+                      const value = set ?? g.perMonth;
+                      return (
+                        <div key={g.key}>
+                          {row(
+                            <span className="truncate font-medium text-foreground" title={g.name}>
+                              {g.name}
+                            </span>,
+                            <span className="text-muted-foreground">{money(g.perMonth)} a month in the forecast</span>,
+                            span(
+                              <>
+                                <Slider
+                                  label={`${storeName(i.store)} ${g.name}, dollars a month`}
+                                  value={value}
+                                  min={0}
+                                  max={Math.ceil((g.perMonth * 2) / 50) * 50}
+                                  step={50}
+                                  onChange={(n) => setSpend(i.store, g.key, n)}
+                                />
+                                <div className="w-24 shrink-0">
+                                  <Cell
+                                    label={`${storeName(i.store)} ${g.name} a month`}
+                                    value={value}
+                                    step={50}
+                                    set={set != null}
+                                    onChange={(n) => setSpend(i.store, g.key, n)}
+                                  />
+                                </div>
+                              </>,
+                            ),
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 );
               })}

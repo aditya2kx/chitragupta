@@ -7,7 +7,9 @@ import {
   averageCashFlow,
   cashflowForecast,
   demandBase,
+  foodWeeklyOf,
   hqPlan,
+  spendGroups,
   inOutPct,
   type ChannelDay,
   monthPlan,
@@ -423,6 +425,27 @@ describe("Texas and levers", () => {
     expect(labor.x).toBeLessThan(30);
     const never = solveGoal([base], {}, { target: avg + 1e7, lever: "food", stores: ["palmetto"], today: TODAY });
     expect(never).toMatchObject({ reached: false, x: 5 });
+  });
+
+  it("sets food and supplies in dollars a week, and a bill or other spend in dollars a month", () => {
+    const f = cashflowForecast(base);
+    expect(foodWeeklyOf(f, TODAY)).toBeCloseTo(1400 * 0.15 * 7, 0);
+    expect(spendGroups(f, TODAY).map((g) => [g.name, Math.round(g.perMonth)])).toEqual([
+      ["Nineteen Hundred", 7000],
+      ["Meals — other", 300],
+    ]);
+    const lv = { foodWeekly: { palmetto: 1000 }, spend: { palmetto: { [spendGroups(f, TODAY)[1].key]: 100 } } };
+    const g = cashflowForecast({ ...base, levers: lv });
+    const out = (src: string, m: string) => g.lines.filter((l) => l.source === src && l.month === m).reduce((a, l) => a + l.amount, 0);
+    expect(out("cogs", "2027-01")).toBeCloseTo((-1000 * 31) / 7, 0);
+    // Today's month pays only the days left (22 of 31).
+    expect(out("cogs", "2026-12")).toBeCloseTo((-1000 * 22) / 7, 0);
+    expect(out("irregular", "2027-02")).toBeCloseTo(-100, 2);
+    expect(out("irregular", "2026-12")).toBeCloseTo((-100 * 22) / 31, 2);
+    expect(out("detected", "2027-02")).toBeCloseTo(-7000, 0);
+    // Solving for food % drops the dollars a week.
+    const solved = solveGoal([base], lv, { target: 0, lever: "food", stores: ["palmetto"], today: TODAY });
+    expect(solved.levers.foodWeekly?.palmetto).toBeUndefined();
   });
 
   it("adds the bank's month-to-date to the current month only, and sums actuals by month", () => {
