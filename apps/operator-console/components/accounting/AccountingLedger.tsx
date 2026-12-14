@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/tables/DataTable";
@@ -23,6 +23,7 @@ import {
 } from "@/app/accounting/actions";
 import { formatDollars } from "@/lib/format";
 import { InfoNote } from "@/components/shell/InfoNote";
+import { CollapsibleSection } from "@/components/shell/CollapsibleSection";
 import { formatBucket, grainDisplayLabel, truncateToGrain, type Grain } from "@/lib/filters/range";
 import { BarChartCard } from "@/components/charts/BarChartCard";
 import { ACCOUNTING_COLORS } from "@/lib/charts/palette";
@@ -41,6 +42,8 @@ import {
 import { useConsoleAction } from "@/lib/actions/useConsoleAction";
 import { okAck } from "@/lib/actions/types";
 import { StatGrid } from "@/components/kpi/StatGrid";
+import type { Certainty } from "@/lib/cashflow/types";
+import { cashRangeLabel, inOutLabel, volumePct } from "@/lib/cashflow/forecast";
 
 export interface AccountingTxnRow {
   transaction_id: string;
@@ -73,6 +76,41 @@ export interface AccountingTxnRow {
   is_override: boolean;
   category_definition: string | null;
   rule_summary: string | null;
+  /** A forecast line (Issue #600) — not in the bank; never counted in the actual totals. */
+  estimate?: {
+    lineId: string;
+    store: string;
+    certainty: Certainty;
+    source: string;
+    basis: string;
+    sd: number;
+    narrow?: string;
+    estimateId?: string;
+    ruleId?: string;
+  };
+  kind_label?: string;
+  certainty_label?: string;
+}
+
+/** A month of the forecast, whole-month (today's month = actual so far + the rest). */
+export interface ForecastMonth {
+  iso: string;
+  money_in: number;
+  money_out: number;
+  cash_flow: number;
+  low: number;
+  high: number;
+  in_half: number;
+  out_half: number;
+  volume_half: number;
+}
+
+export interface LedgerForecast {
+  rows: AccountingTxnRow[];
+  months: ForecastMonth[];
+  onOpen: (row: AccountingTxnRow) => void;
+  /** Buttons beside Rules in the Transactions header. */
+  actions?: ReactNode;
 }
 
 export interface TaxonomyOption {
@@ -157,6 +195,7 @@ export function AccountingLedger({
   rules,
   squareNetSalesTotal,
   squareNetSalesByIso,
+  forecast,
 }: {
   periodLabel: string;
   grain: Grain;
@@ -168,6 +207,7 @@ export function AccountingLedger({
   squareNetSalesTotal: number | null;
   /** Square net sales keyed by the same grain bucket ISO as bank charts. */
   squareNetSalesByIso: Record<string, number>;
+  forecast?: LedgerForecast;
 }) {
   const [rows, setRows] = useState(() => {
     const seen = new Set<string>();
@@ -177,14 +217,9 @@ export function AccountingLedger({
       return true;
     });
   });
-  const [filtered, setFiltered] = useState(() => {
-    const seen = new Set<string>();
-    return initialRows.filter((r) => {
-      if (seen.has(r.transaction_id)) return false;
-      seen.add(r.transaction_id);
-      return true;
-    });
-  });
+  // The rows the table is showing, only while one of its column filters narrows them; null = all.
+  // Feeding every report back into state stalls the page after hydration, so "no filter" stays null.
+  const [visibleRows, setVisibleRows] = useState<AccountingTxnRow[] | null>(null);
   const [taxonomyState, setTaxonomy] = useState(taxonomy);
   const [explain, setExplain] = useState<AccountingTxnRow | null>(null);
   const { isPending: pending, stage, error, run } = useConsoleAction();
@@ -210,80 +245,130 @@ export function AccountingLedger({
       return true;
     });
     setRows(unique);
-    setFiltered(unique);
   }, [initialRows]);
 
   useEffect(() => {
     setTaxonomy(taxonomy);
   }, [taxonomy]);
 
+  const hasForecast = Boolean(forecast);
+  const forecastRows = forecast?.rows;
   const tableData = useMemo(() => {
     const seen = new Set<string>();
-    return rows.filter((r) => {
-      if (seen.has(r.transaction_id)) return false;
-      seen.add(r.transaction_id);
-      return true;
-    });
-  }, [rows]);
+    const actual = rows
+      .filter((r) => {
+        if (seen.has(r.transaction_id)) return false;
+        seen.add(r.transaction_id);
+        return true;
+      })
+      .map((r) => (hasForecast ? { ...r, kind_label: "Actual", certainty_label: "—" } : r));
+    return hasForecast ? [...actual, ...(forecastRows ?? [])] : actual;
+    // `forecast` is a new object every render; only its rows decide the table's data, and a new
+    // array here makes the table report "new" visible rows forever.
+  }, [rows, hasForecast, forecastRows]);
 
-  const onFilteredRowsChange = useCallback((next: AccountingTxnRow[]) => {
-    setFiltered((prev) => {
-      if (
-        prev.length === next.length &&
-        prev.every((r, i) => r.transaction_id === next[i]?.transaction_id && r === next[i])
-      ) {
-        return prev;
-      }
-      return next;
-    });
-  }, []);
+  const totalRows = tableData.length;
+  const onFilteredRowsChange = useCallback(
+    (next: AccountingTxnRow[]) => {
+      setVisibleRows((prev) => {
+        if (next.length === totalRows) return null;
+        if (prev && prev.length === next.length && prev.every((r, i) => r === next[i])) return prev;
+        return next;
+      });
+    },
+    [totalRows],
+  );
 
-  const chartRows = useMemo(() => {
-    const visibleIds = new Set(filtered.map((r) => r.transaction_id));
-    return tableData.filter((r) => !r.excluded && visibleIds.has(r.transaction_id));
-  }, [tableData, filtered]);
+  const visibleIds = useMemo(
+    () => (visibleRows ? new Set(visibleRows.map((r) => r.transaction_id)) : null),
+    [visibleRows],
+  );
+  const chartRows = useMemo(
+    () => tableData.filter((r) => !r.excluded && !r.estimate && (!visibleIds || visibleIds.has(r.transaction_id))),
+    [tableData, visibleIds],
+  );
 
   const kpis = useMemo(() => moneyTotals(chartRows), [chartRows]);
   const cashFlow = kpis.earned - kpis.spend;
   const cashChartBase = useMemo(() => cashFlowByGrain(chartRows, grain), [chartRows, grain]);
-  const categoryChartBase = useMemo(
-    () => spendByCategoryGrain(chartRows, grain, spendChartGrain),
-    [chartRows, grain, spendChartGrain],
-  );
   const asPct = chartUnit === "pct_net_sales";
+  const showForecast = Boolean(forecast?.months.length) && grain === "month" && !asPct;
+  const forecastSpendRows = useMemo(() => {
+    if (!showForecast) return [];
+    return tableData.filter((r) => r.estimate && (!visibleIds || visibleIds.has(r.transaction_id)));
+  }, [showForecast, tableData, visibleIds]);
+  const categoryChartBase = useMemo(
+    () => spendByCategoryGrain(chartRows, grain, spendChartGrain, forecastSpendRows),
+    [chartRows, grain, spendChartGrain, forecastSpendRows],
+  );
 
   const cashChart = useMemo(() => {
-    return cashChartBase.map((row) => {
+    const actual = cashChartBase.map((row) => {
       const denom = squareNetSalesByIso[row.iso] ?? 0;
       if (!asPct) {
         return {
           date: row.date,
           money_in: row.money_in,
-          money_out: row.money_out,
+          money_out: -row.money_out,
           cash_flow: row.cash_flow,
         };
       }
+      const outPct = pctOf(row.money_out, denom);
       return {
         date: row.date,
         money_in: pctOf(row.money_in, denom),
-        money_out: pctOf(row.money_out, denom),
+        money_out: outPct == null ? outPct : -outPct,
         cash_flow: pctOf(row.cash_flow, denom),
       };
     });
-  }, [cashChartBase, squareNetSalesByIso, asPct]);
+    if (!showForecast || !forecast) return actual;
+    const byIso = new Map<string, Record<string, unknown>>(
+      cashChartBase.map((row, i) => [row.iso, { ...actual[i], iso: row.iso }]),
+    );
+    for (const m of forecast.months) {
+      const row = byIso.get(m.iso) ?? { iso: m.iso, date: formatBucket(m.iso, "month") };
+      // A month with bank rows stacks the forecast rest on them, so the bar tops out at the whole month.
+      const sofar = (k: string) => (typeof row[k] === "number" ? (row[k] as number) : 0);
+      const round2 = (n: number) => Math.round(n * 100) / 100;
+      byIso.set(m.iso, {
+        ...row,
+        money_in_est: round2(m.money_in - sofar("money_in")),
+        money_out_est: round2(-m.money_out - sofar("money_out")),
+        cash_flow_est: round2(m.cash_flow - sofar("cash_flow")),
+        cash_flow_band: [m.cash_flow - m.low, m.high - m.cash_flow],
+        tooltipLines: [
+          `Forecast for the whole month · at your orders a day, money ${inOutLabel({ moneyIn: m.money_in, moneyOut: m.money_out, inHalf: m.in_half, outHalf: m.out_half })}`,
+          `Orders could move money in ± ${Math.round((volumePct({ moneyIn: m.money_in, volumeHalf: m.volume_half }) ?? 0) * 100)}%`,
+          `Cash flow ${cashRangeLabel(m)} with both (${formatDollars(m.low)} to ${formatDollars(m.high)})`,
+        ],
+      });
+    }
+    return [...byIso.values()].sort((a, b) => String(a.iso).localeCompare(String(b.iso)));
+  }, [cashChartBase, squareNetSalesByIso, asPct, showForecast, forecast]);
 
   const categoryChart = useMemo(() => {
-    const series = categoryChartBase.series;
+    const base = categoryChartBase.series;
+    // Forecast twins: a plain key (the hatch's SVG id), the category's colour, its own stack.
+    const ahead = categoryChartBase.data.some((row) => row.forecast)
+      ? base.map((s, i) => ({ key: `forecast_${i}`, label: `${s.label} (forecast)`, color: s.color, stackId: "forecast", pattern: "hatch" as const, legendWith: s.key }))
+      : [];
     const data = categoryChartBase.data.map((row) => {
       const denom = squareNetSalesByIso[row.iso] ?? 0;
       const out: Record<string, unknown> = { date: row.date };
-      for (const s of series) {
+      for (const s of base) {
+        if (!(s.key in row.values)) continue;
         const dollars = row.values[s.key] ?? 0;
         out[s.key] = asPct ? pctOf(dollars, denom) : dollars;
       }
+      if (row.forecast) {
+        base.forEach((s, i) => {
+          out[`forecast_${i}`] = row.forecast![s.key] ?? 0;
+        });
+        out.tooltipLines = ["Forecast for the whole month: bank spend so far plus the rest forecast"];
+      }
       return out;
     });
-    return { data, series };
+    return { data, series: [...base.map((s) => (ahead.length ? { ...s, stackId: "bank" } : s)), ...ahead] };
   }, [categoryChartBase, squareNetSalesByIso, asPct]);
 
   const grainLabel = grainDisplayLabel(grain);
@@ -572,13 +657,17 @@ export function AccountingLedger({
   const selectableMatchCount = ruleMatches.filter((m) => !m.has_override).length;
 
   const getTxnRowId = useCallback((r: AccountingTxnRow) => r.transaction_id, []);
+  const openRow = useCallback(
+    (r: AccountingTxnRow) => (r.estimate && forecast ? forecast.onOpen(r) : openExplain(r)),
+    [forecast, openExplain],
+  );
 
   const columns: ColumnDef<AccountingTxnRow>[] = useMemo(
     () => [
       {
         accessorKey: "date",
         header: "Date",
-        meta: { format: { kind: "date" }, filterable: true, width: 88 },
+        meta: { format: { kind: "date" }, filterable: true, filterVariant: "multi", filterGroup: "month", width: 104 },
       },
       {
         accessorKey: "from_account",
@@ -614,7 +703,7 @@ export function AccountingLedger({
             <button
               type="button"
               className="flex w-full flex-col gap-0.5 py-0.5 text-left hover:text-foreground"
-              onClick={() => openExplain(row.original)}
+              onClick={() => openRow(row.original)}
             >
               <span className="underline decoration-dotted underline-offset-2">{title}</span>
               {showParty ? (
@@ -640,7 +729,7 @@ export function AccountingLedger({
             <button
               type="button"
               className="text-left underline decoration-dotted underline-offset-2 hover:text-foreground"
-              onClick={() => openExplain(row.original)}
+              onClick={() => openRow(row.original)}
             >
               {label}
               {row.original.is_override ? " *" : ""}
@@ -659,13 +748,27 @@ export function AccountingLedger({
             <button
               type="button"
               className="text-left underline decoration-dotted underline-offset-2 hover:text-foreground"
-              onClick={() => openExplain(row.original)}
+              onClick={() => openRow(row.original)}
             >
               {label}
             </button>
           );
         },
       },
+      ...(forecast
+        ? ([
+            {
+              accessorKey: "kind_label",
+              header: "Actual / Estimate",
+              meta: { filterable: true, filterVariant: "multi", width: 104 },
+            },
+            {
+              accessorKey: "certainty_label",
+              header: "Certainty",
+              meta: { filterable: true, filterVariant: "multi", width: 104 },
+            },
+          ] satisfies ColumnDef<AccountingTxnRow>[])
+        : []),
       {
         accessorKey: "channel",
         header: "Channel",
@@ -682,11 +785,12 @@ export function AccountingLedger({
         meta: { filterable: true, filterVariant: "multi", width: 80 },
       },
     ],
-    [openExplain],
+    [openRow, forecast],
   );
 
   return (
     <div className="flex flex-col gap-4">
+      <CollapsibleSection id="accounting-cash-flow" title="Cash flow" meta={formatDollars(cashFlow)}>
       <StatGrid
         caption={`Bank figures leave out excluded categories · ${periodLabel}`}
         stats={[
@@ -711,12 +815,20 @@ export function AccountingLedger({
           subtitle={
             asPct
               ? `Bank money in / out / cash flow as % of Square net sales for the same ${grainLabel} · green=in, red=out, sky/fuchsia=net`
-              : "Cash flow is sky when positive, fuchsia when negative · excluded categories left out"
+              : `Side by side each ${grainLabel}: money in up, money out down, cash flow sky when positive and fuchsia when negative · excluded categories left out${
+                  showForecast
+                    ? " · hatched = forecast; this month stacks the forecast rest on the bank so far, so the bar is the whole month · whisker = cash flow's ± range"
+                    : forecast?.months.length
+                      ? " · switch to Month to see the forecast"
+                      : ""
+                }`
           }
+          band={showForecast ? { seriesKey: "cash_flow_est", dataKey: "cash_flow_band" } : undefined}
           data={cashChart}
           xKey="date"
           height={280}
           valueFormat={asPct ? "percent" : "dollars"}
+          stackOffset="sign"
           signedValueColors={{
             dataKey: "cash_flow",
             positive: ACCOUNTING_COLORS.cashFlowGain,
@@ -727,24 +839,57 @@ export function AccountingLedger({
               key: "money_in",
               label: "Money in",
               color: ACCOUNTING_COLORS.moneyIn,
-              stackId: "inout",
+              stackId: "in",
             },
             {
               key: "money_out",
               label: "Money out",
               color: ACCOUNTING_COLORS.moneyOut,
-              stackId: "inout",
+              stackId: "out",
             },
             {
               key: "cash_flow",
               label: "Cash flow",
               color: ACCOUNTING_COLORS.cashFlowGain,
+              stackId: "net",
             },
+            ...(showForecast
+              ? [
+                  {
+                    key: "money_in_est",
+                    label: "Money in (forecast)",
+                    color: ACCOUNTING_COLORS.moneyIn,
+                    stackId: "in",
+                    pattern: "hatch" as const,
+                    legendWith: "money_in",
+                  },
+                  {
+                    key: "money_out_est",
+                    label: "Money out (forecast)",
+                    color: ACCOUNTING_COLORS.moneyOut,
+                    stackId: "out",
+                    pattern: "hatch" as const,
+                    legendWith: "money_out",
+                  },
+                  {
+                    key: "cash_flow_est",
+                    label: "Cash flow (forecast)",
+                    color: forecast!.months.some((m) => m.cash_flow < 0)
+                      ? ACCOUNTING_COLORS.cashFlowLoss
+                      : ACCOUNTING_COLORS.cashFlowGain,
+                    stackId: "net",
+                    pattern: "hatch" as const,
+                    legendWith: "cash_flow",
+                  },
+                ]
+              : []),
           ]}
         />
       ) : null}
+      </CollapsibleSection>
 
       {categoryChart.data.length && categoryChart.series.length ? (
+        <CollapsibleSection id="accounting-spend" title="Spend by category">
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm font-semibold text-foreground">
@@ -779,7 +924,13 @@ export function AccountingLedger({
             subtitle={
               asPct
                 ? `Each ${spendChartGrain === "subcategory" ? "subcategory" : "category"} as % of Square net sales for the same ${grainLabel} · follows ledger filters · warm = money leaving`
-                : `Stacked spend · follows ledger filters · excludes excluded categories · largest ${TOP_SPEND_SERIES} shown, the rest grouped and listed below`
+                : `Stacked spend · follows ledger filters · excludes excluded categories · largest ${TOP_SPEND_SERIES} shown, the rest grouped and listed below${
+                    showForecast
+                      ? " · hatched = forecast for the whole month"
+                      : forecast?.months.length
+                        ? " · switch to Month to see the forecast"
+                        : ""
+                  }`
             }
             data={categoryChart.data}
             xKey="date"
@@ -805,14 +956,17 @@ export function AccountingLedger({
             </InfoNote>
           ) : null}
         </div>
+        </CollapsibleSection>
       ) : null}
 
+      <CollapsibleSection id="accounting-transactions" title="Transactions">
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-sm font-semibold text-foreground">
             Transactions
           </CardTitle>
           <div className="flex flex-wrap items-center gap-2">
+            {forecast?.actions}
             {canWrite ? (
               <>
                   <AccountingRulesDrawer
@@ -849,16 +1003,16 @@ export function AccountingLedger({
               onFilteredRowsChange={onFilteredRowsChange}
               initialSorting={[{ id: "date", desc: true }]}
               pinLeft={ACCOUNTING_PIN_LEFT}
-              rowHighlight={{
-                accessorKey: "excluded_label",
-                equals: "yes",
-                className: "opacity-60",
-              }}
+              rowHighlight={[
+                { accessorKey: "excluded_label", equals: "yes", className: "opacity-60" },
+                { accessorKey: "kind_label", equals: "Estimate", className: "bg-muted/40" },
+              ]}
             />          ) : (
             <p className="text-sm text-muted-foreground">No transactions in this period.</p>
           )}
         </CardContent>
       </Card>
+      </CollapsibleSection>
 
       <Sheet
         open={!!explain}

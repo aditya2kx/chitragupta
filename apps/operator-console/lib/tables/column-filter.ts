@@ -1,19 +1,30 @@
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
 /** Shared by DataTable — text substring or multi-select exact match. */
+export type FilterGroup = "month";
+
+/** The checklist value a cell stands for: its month for ISO dates, otherwise the cell itself. */
+export function groupValue(value: unknown, group?: FilterGroup): string {
+  const cell = value == null || value === "" ? "" : String(value);
+  return group === "month" && ISO_DATE.test(cell) ? cell.slice(0, 7) : cell;
+}
+
 export function filterTextOrMulti(
   rowValue: unknown,
   filterValue: unknown,
+  group?: FilterGroup,
 ): boolean {
   if (Array.isArray(filterValue)) {
     if (!filterValue.length) return true;
-    const cell = rowValue == null || rowValue === "" ? "" : String(rowValue);
-    return filterValue.map(String).includes(cell);
+    return filterValue.map(String).includes(groupValue(rowValue, group));
   }
   const needle = String(filterValue ?? "")
     .trim()
     .toLowerCase();
   if (!needle) return true;
   if (rowValue == null || rowValue === "") return false;
-  return String(rowValue).toLowerCase().includes(needle);
+  const cell = String(rowValue);
+  return (ISO_DATE.test(cell) ? dateFilterText(cell) : cell).toLowerCase().includes(needle);
 }
 
 export type ColumnFilterLike = { id: string; value: unknown };
@@ -28,23 +39,34 @@ export function facetedMultiOptions(
   forCol: string,
   filters: ColumnFilterLike[],
   selected?: unknown,
+  groups: Partial<Record<string, FilterGroup>> = {},
 ): string[] {
   const vals = new Set<string>();
   for (const row of rows) {
     let ok = true;
     for (const f of filters) {
       if (f.id === forCol) continue;
-      if (!filterTextOrMulti(row[f.id], f.value)) {
+      if (!filterTextOrMulti(row[f.id], f.value, groups[f.id])) {
         ok = false;
         break;
       }
     }
     if (!ok) continue;
-    const v = row[forCol];
-    vals.add(v == null || v === "" ? "" : String(v));
+    vals.add(groupValue(row[forCol], groups[forCol]));
   }
   if (Array.isArray(selected)) {
     for (const s of selected) vals.add(String(s));
   }
   return [...vals].sort((a, b) => a.localeCompare(b));
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** What a typed date filter matches: the ISO date plus the month as shown ("Dec 2026") and spelled out ("December"). */
+export function dateFilterText(iso: unknown): string {
+  const d = String(iso ?? "");
+  const m = /^(\d{4})-(\d{2})/.exec(d);
+  if (!m) return d;
+  const name = MONTHS[Number(m[2]) - 1] ?? "";
+  return `${d} ${name.slice(0, 3)} ${m[1]} ${name} ${m[1]}`;
 }

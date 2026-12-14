@@ -400,6 +400,11 @@ GRAFANA_VIEWS: list[Target] = [
     # migration 103 (Issue #599): inventory_pool_deliveries / inventory_pool_settings —
     # append-only HQ deliveries and settings for the Texas frozen-tub pool. Operator
     # input with no cadence; Inventory console only — not Grafana.
+    # migration 107 (Issue #600): cashflow_estimates / cashflow_rules / cashflow_settings
+    # are append-only operator input (rows only on an Accounting save), no cadence.
+    # cashflow_forecast_snapshots is written nightly by cashflow-snapshot.yml, whose own
+    # run status is the alert; the Accounting Track record shows any missed night.
+    # Accounting console only — not Grafana.
 ]
 
 # Tables/views referenced in dashboard.json that are NOT vw_* views and are

@@ -38,31 +38,30 @@ export interface PoolDelivery {
 }
 
 export interface PoolSettings {
-  /** HQ delivers every this many weeks, counted from the last recorded delivery. */
-  everyWeeks: number;
   /** Days from placing an HQ order to it landing in the walk-in. */
   leadDays: number;
-  /** Cover each delivery leaves beyond the next one. */
+  /** The next HQ delivery lands before any key flavor drops below this many days of cover. */
   safetyDays: number;
   /** Upcoming HQ deliveries planned. */
   ordersAhead: number;
 }
 
 export const POOL_SETTING_KEYS = {
-  everyWeeks: "hq_every_weeks",
   leadDays: "hq_lead_days",
   safetyDays: "hq_safety_days",
   ordersAhead: "hq_orders_ahead",
 } as const;
 
 export const DEFAULT_POOL_SETTINGS: PoolSettings = {
-  everyWeeks: 4,
   leadDays: 20,
   safetyDays: 14,
   ordersAhead: 2,
 };
 
 export const MAX_ORDERS_AHEAD = 4;
+
+/** Days to the next estimated delivery when no key flavor has any use recorded. */
+const NO_USE_DAYS = 28;
 
 /** Houston walk-in tubs when Houston's capacity is unset. */
 export const DEFAULT_WALK_IN_TUBS = 360;
@@ -74,7 +73,6 @@ export function poolSettings(rows: { key: string; value: string }[]): PoolSettin
     return Number.isFinite(n) && n > 0 ? n : DEFAULT_POOL_SETTINGS[key];
   };
   return {
-    everyWeeks: num("everyWeeks"),
     leadDays: num("leadDays"),
     safetyDays: num("safetyDays"),
     ordersAhead: Math.min(MAX_ORDERS_AHEAD, Math.round(num("ordersAhead"))),
@@ -98,8 +96,10 @@ export interface HqSlot {
   orderBy: string;
   /** A delivery recorded for this date: its tubs are the order. */
   recorded: boolean;
-  /** Registered by hand (Restock → Register date) rather than from the cadence. */
+  /** Registered by hand (Restock → Register date) rather than from the cover rule. */
   registered: boolean;
+  /** For an estimated date: the key flavor that reaches safety days first. */
+  driver: string | null;
 }
 
 /** Operator edits on top of the cadence: registered / removed dates, pinned tubs, Current Qty override. */
@@ -116,12 +116,12 @@ export const NO_PLAN: PoolPlan = { registered: [], removed: [], pins: {}, qty: {
 
 export interface TexasPool {
   items: PoolItemRow[];
+  /** Bases whose Avg/day make up the top 80% of the pool's use; they set the HQ dates. */
+  keyItems: string[];
   slots: HqSlot[];
   /** Order-table rows for the HQ deliveries, in the store order table's long format. */
   slotRows: OrderRecoSlotLongRow[];
   walkInMaxTubs: number;
-  /** HQ deliveries whose estimate was trimmed to fit the walk-in. */
-  cappedDates: string[];
   orderNow: boolean;
 }
 
@@ -138,52 +138,45 @@ export function addDays(date: string, n: number): string {
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/**
- * Upcoming HQ delivery dates: recorded and registered ones from today on, then every
- * `everyWeeks` from the last known one — never sooner than an order placed today can
- * land, and never a removed date.
- */
-export function hqSchedule(
-  deliveryDates: string[],
-  settings: PoolSettings,
-  today: string,
-  plan: PoolPlan = NO_PLAN,
-): HqSlot[] {
-  const step = Math.max(1, Math.round(settings.everyWeeks * 7));
-  const removed = new Set(plan.removed);
-  const recorded = new Set(deliveryDates.filter((d) => d >= today));
-  const registered = new Set(plan.registered.filter((d) => d >= today && !recorded.has(d) && !removed.has(d)));
-  const fixed = [...new Set([...recorded, ...registered])].sort();
-  const last = [...deliveryDates, ...plan.registered].sort().pop() ?? today;
-  const earliest = addDays(today, settings.leadDays);
-  const dates = [...fixed];
-  let next = addDays(last, step);
-  while (next < earliest) next = addDays(next, step);
-  while (dates.length < settings.ordersAhead) {
-    if (!removed.has(next) && !dates.includes(next)) dates.push(next);
-    next = addDays(next, step);
+/** Share of the pool's daily use the key flavors make up. */
+export const KEY_USE_SHARE = 0.8;
+
+/** Bases by Avg/day, highest first, until they make up `KEY_USE_SHARE` of total use. */
+export function keyItems(rows: { item: string; use: number | null }[]): string[] {
+  const used = rows.filter((r) => (r.use ?? 0) > 0).sort((a, b) => b.use! - a.use!);
+  const total = used.reduce((s, r) => s + r.use!, 0);
+  const out: string[] = [];
+  let sum = 0;
+  for (const r of used) {
+    if (sum >= KEY_USE_SHARE * total - 1e-9) break;
+    out.push(r.item);
+    sum += r.use!;
   }
-  return dates
-    .sort()
-    .map((date) => ({
-      date,
-      orderBy: addDays(date, -settings.leadDays),
-      recorded: recorded.has(date),
-      registered: registered.has(date),
-    }));
+  return out;
 }
 
-export function texasPool(input: {
+export interface TexasPoolInput {
   houston: StoreStock[];
   austin: StoreStock[];
   deliveries: PoolDelivery[];
   settings: PoolSettings;
   today: string;
   plan?: PoolPlan;
+  /** Plan deliveries through this date instead of `ordersAhead` (cash flow forecast). */
+  until?: string;
   /** Houston's capacity (its order_reco_max_tubs): HQ estimates are trimmed to fit. */
   walkInMaxTubs?: number;
-}): TexasPool {
-  const { houston, austin, deliveries, settings, today, plan = NO_PLAN, walkInMaxTubs = DEFAULT_WALK_IN_TUBS } = input;
+  /** Orders a day per store: with `tubsPerOrder`, each store's use of a base is its orders × the base's tubs per order. */
+  ordersPerDay?: { austin: number; houston: number };
+  /**
+   * Base → tubs per order, measured at Austin (its counts are in partial tubs; Houston's walk-in is
+   * counted in whole tubs and reads near zero for days). Without it, each store's Avg/day.
+   */
+  tubsPerOrder?: Record<string, number>;
+}
+
+export function texasPool(input: TexasPoolInput): TexasPool {
+  const { houston, austin, deliveries, settings, today, until, plan = NO_PLAN, walkInMaxTubs = DEFAULT_WALK_IN_TUBS, ordersPerDay, tubsPerOrder } = input;
   const items = ACTIVE_BASES.filter((b) => deliveries.some((d) => d.item === b));
   const stock = (rows: StoreStock[], item: string) => rows.find((r) => r.item === item);
 
@@ -193,8 +186,9 @@ export function texasPool(input: {
     const houstonOnHand = h?.qty ?? 0;
     const austinOnHand = a?.qty ?? 0;
     const onHand = plan.qty[item] ?? houstonOnHand + austinOnHand;
-    const hu = h?.avgPerDay ?? null;
-    const au = a?.avgPerDay ?? null;
+    const perOrder = ordersPerDay ? tubsPerOrder?.[item] : undefined;
+    const au = perOrder != null ? round2(perOrder * ordersPerDay!.austin) : (a?.avgPerDay ?? null);
+    const hu = perOrder != null ? round2(perOrder * ordersPerDay!.houston) : (h?.avgPerDay ?? null);
     const use = hu == null && au == null ? null : (hu ?? 0) + (au ?? 0);
 
     return {
@@ -209,64 +203,80 @@ export function texasPool(input: {
     };
   });
 
-  const slots = hqSchedule(
-    deliveries.map((d) => d.date),
-    settings,
-    today,
-    plan,
-  );
-  const step = Math.max(1, Math.round(settings.everyWeeks * 7));
+  const key = keyItems(rows);
+  const keyRows = rows.filter((r) => key.includes(r.item));
+  const removed = new Set(plan.removed);
+  const recorded = new Set(deliveries.map((d) => d.date).filter((d) => d >= today));
+  const registered = new Set(plan.registered.filter((d) => d >= today && !recorded.has(d) && !removed.has(d)));
+  const fixed = [...new Set([...recorded, ...registered])].sort();
+  const earliest = addDays(today, settings.leadDays);
+  const recordedTubs = (date: string, item: string) =>
+    deliveries
+      .filter((d) => d.date === date && d.item === item)
+      .reduce((s, d) => s + d.austinTubs + d.houstonTubs, 0);
+
+  const slots: HqSlot[] = [];
   const slotRows: OrderRecoSlotLongRow[] = [];
-  const prevAfter = new Map<string, number>();
-  const cappedDates: string[] = [];
   const austinFreezer = rows.reduce((a, r) => a + r.austinOnHand, 0);
-  slots.forEach((slot, i) => {
-    const since = i === 0 ? today : slots[i - 1].date;
-    const coverDays = (i + 1 < slots.length ? daysBetween(slot.date, slots[i + 1].date) : step) + settings.safetyDays;
-    const recordedTubs = (item: string) =>
-      deliveries
-        .filter((d) => d.date === slot.date && d.item === item)
-        .reduce((s, d) => s + d.austinTubs + d.houstonTubs, 0);
-    const onHandAt = rows.map((r) => {
-      const start = i === 0 ? r.onHand : prevAfter.get(r.item) ?? 0;
-      return round2(Math.max(0, start - daysBetween(since, slot.date) * (r.use ?? 0)));
+  const capacity = walkInMaxTubs + austinFreezer;
+  let level = rows.map((r) => r.onHand);
+  let at = today;
+  const more = () => (until ? true : slots.length < settings.ordersAhead || fixed.some((d) => d > at));
+  for (let guard = 0; guard < 60 && more(); guard++) {
+    // The next estimated date: the first day a key flavor drops to safety days of cover.
+    let driver: string | null = null;
+    let cover = Infinity;
+    keyRows.forEach((r) => {
+      const k = rows.indexOf(r);
+      const days = level[k] / r.use! - settings.safetyDays;
+      if (days < cover) {
+        cover = days;
+        driver = r.item;
+      }
     });
-    const pins = plan.pins[slot.date] ?? {};
-    const orders = rows.map((r, k) => {
-      const use = r.use ?? 0;
-      if (slot.recorded) return recordedTubs(r.item);
-      if (pins[r.item] != null) return pins[r.item];
-      return use > 0 ? Math.max(0, Math.ceil(coverDays * use - onHandAt[k])) : 0;
-    });
-    // Austin's tubs sit in Austin's freezer (runs keep it topped up), so the walk-in
-    // holds the rest of the pool; an estimate that would overfill it is water-filled
-    // into the room left, like Austin's capacity cap.
-    const capacity = walkInMaxTubs + austinFreezer;
-    const capped =
-      !slot.recorded &&
-      onHandAt.reduce((a, n) => a + n, 0) + orders.reduce((a, n) => a + n, 0) > capacity;
-    if (capped) {
-      const fill = waterFillDate(
-        rows.map((r, k) => ({ item: r.item, onHand: onHandAt[k], avgPerDay: r.use ?? 0 })),
-        capacity,
-        pins,
-      );
-      rows.forEach((r, k) => {
-        orders[k] = Math.min(orders[k], fill[r.item] ?? 0);
-      });
-    }
-    if (capped) cappedDates.push(slot.date);
+    let next = addDays(at, Number.isFinite(cover) ? Math.max(1, Math.floor(cover)) : NO_USE_DAYS);
+    if (slots.length && next <= at) next = addDays(at, 1);
+    if (next < earliest) next = earliest;
+    while (removed.has(next)) next = addDays(next, 1);
+    // A recorded or registered date is the operator's call: nothing is estimated before it.
+    const nextFixed = fixed.find((d) => d > at || (!slots.length && d >= at));
+    const isFixed = nextFixed != null;
+    const date = isFixed ? nextFixed! : next;
+    if (until && date > until) break;
+    const slot: HqSlot = {
+      date,
+      orderBy: addDays(date, -settings.leadDays),
+      recorded: recorded.has(date),
+      registered: registered.has(date),
+      driver: isFixed ? null : driver,
+    };
+    const i = slots.length;
+    slots.push(slot);
+
+    const onHandAt = rows.map((r, k) => round2(Math.max(0, level[k] - daysBetween(at, date) * (r.use ?? 0))));
+    const pins = plan.pins[date] ?? {};
+    // A truck from California costs about the same full or part-full, so each estimated delivery
+    // fills the walk-in: Austin's tubs sit in Austin's freezer (runs keep it topped up), the
+    // walk-in holds the rest, and the room left is water-filled so every base ends on the same
+    // days of cover, like Austin's capacity cap.
+    const fill = slot.recorded
+      ? null
+      : waterFillDate(
+          rows.map((r, k) => ({ item: r.item, onHand: onHandAt[k], avgPerDay: r.use ?? 0 })),
+          capacity,
+          pins,
+        );
+    const orders = rows.map((r) => (fill ? (fill[r.item] ?? 0) : recordedTubs(date, r.item)));
     const out = rows.map((r, k) => {
       const use = r.use ?? 0;
       const onHand = onHandAt[k];
       const pin = pins[r.item];
       const orderTubs = orders[k];
       const after = round2(onHand + orderTubs);
-      prevAfter.set(r.item, after);
       return {
         Item: r.item,
         Slot: i + 1,
-        delivery_date: slot.date,
+        delivery_date: date,
         "Current Qty": round2(r.onHand),
         "Avg per day": round2(use),
         "Days left": r.daysLeft == null ? null : round1(r.daysLeft),
@@ -283,15 +293,17 @@ export function texasPool(input: {
         _ord: 0,
       };
     });
-    slotRows.push(...out, totalRow(out, slot.date, i + 1, slot.recorded));
-  });
+    slotRows.push(...out, totalRow(out, date, i + 1, slot.recorded));
+    level = out.map((r) => Number(r["After Restock"]));
+    at = date;
+  }
 
   return {
     items: rows,
+    keyItems: key,
     slots,
     slotRows,
     walkInMaxTubs,
-    cappedDates,
     orderNow: slots[0] != null && !slots[0].recorded && slots[0].orderBy <= today,
   };
 }

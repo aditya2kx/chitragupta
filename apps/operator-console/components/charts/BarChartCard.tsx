@@ -6,6 +6,7 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  ErrorBar,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -154,6 +155,8 @@ export function BarChartCard({
   valueFormat = "dollars",
   headerRight,
   signedValueColors,
+  band,
+  stackOffset,
 }: {
   title: string;
   data: Record<string, unknown>[];
@@ -170,6 +173,10 @@ export function BarChartCard({
   headerRight?: ReactNode;
   /** When set, that series’ bars turn green/red from the signed value. */
   signedValueColors?: SignedValueColors;
+  /** A range whisker on one series: each row's `dataKey` is `[below, above]` its value. */
+  band?: { seriesKey: string; dataKey: string };
+  /** `sign`: stack values above zero up and values below zero down (Recharts stackOffset). */
+  stackOffset?: "sign";
 }) {
   const multilineX = data.some((row) => String(row[xKey] ?? "").includes("\n"));
   // Every multi-line day tick fits on desktop up to about a month of bars; past that, and at
@@ -184,7 +191,8 @@ export function BarChartCard({
   const baseColor = (s: Series) => s.color ?? seriesColorAt(series.indexOf(s));
   const colorOf = (s: Series, row: Record<string, unknown>) =>
     signedValueColors?.dataKey === s.key ? signedFill(row[s.key], signedValueColors) : baseColor(s);
-  const visible = series.filter((s) => !hidden.has(s.key));
+  const isHidden = (s: Series) => hidden.has(s.legendWith ?? s.key);
+  const visible = series.filter((s) => !isHidden(s));
   const readoutFor = (label: unknown, row: Record<string, unknown> | undefined) =>
     barReadout(label, row, visible, colorOf, valueFormat);
   return (
@@ -200,7 +208,7 @@ export function BarChartCard({
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <SeriesToggles
-          items={series.map((s) => ({ key: s.key, label: s.label, color: baseColor(s) }))}
+          items={series.filter((s) => !s.legendWith).map((s) => ({ key: s.key, label: s.label, color: baseColor(s) }))}
           hidden={hidden}
           onToggle={toggle}
         />
@@ -208,6 +216,7 @@ export function BarChartCard({
         <ResponsiveContainer width="100%" height={height} className="touch-pan-y">
           <BarChart
             data={data}
+            stackOffset={stackOffset}
             margin={{ top: 8, right: 12, left: -4, bottom: multilineX ? 8 : 0 }}
           >
             {hatched.length ? (
@@ -279,7 +288,7 @@ export function BarChartCard({
                   key={s.key}
                   dataKey={s.key}
                   name={s.label}
-                  hide={hidden.has(s.key)}
+                  hide={isHidden(s)}
                   fill={hatch ? `url(#${patternPrefix}-${s.key})` : color}
                   fillOpacity={outline ? 0.15 : undefined}
                   stroke={hatch || outline ? color : undefined}
@@ -288,6 +297,9 @@ export function BarChartCard({
                   radius={stackId && i < series.length - 1 ? 0 : [3, 3, 0, 0]}
                   stackId={stackId}
                 >
+                  {band?.seriesKey === s.key ? (
+                    <ErrorBar dataKey={band.dataKey} width={10} strokeWidth={1.5} stroke="var(--foreground)" direction="y" />
+                  ) : null}
                   {useSigned
                     ? data.map((row, idx) => (
                         <Cell
