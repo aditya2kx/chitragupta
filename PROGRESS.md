@@ -1,3 +1,7 @@
+## 2026-12-14 — Payroll: wage advances recovered through ADP's Advance deduction (Issue #623)
+
+`/payroll` records money paid outside ADP (e.g. Ariel's $150 Zelle advance, Houston) with proof screenshots / PDFs, editable until a payroll carries it, then locked except proof and note; history is kept. Each payroll draft first sets the employee's ADP profile **Advance** deduction (goal = total advanced, never lowered once repaid), so ADP recovers it from the next check with gross unchanged. The per-employee table shows Advance (deducted) and After advance. Houston was missing its Monday draft job: `bhaga-payroll-draft-houston` now runs 07:30 CT.
+
 ## 2026-12-11 — Store Tasks: one Done filter; open work always shows
 
 The Updated filter hid open tasks that had not changed lately. It is now one **Done** control in place of Hide done + Updated, on store days and projects: open and in-progress work always shows; done work by Hide / last 1 / 3 / 7 days / date range (To defaults to today) / All. Who is one choice on projects: All / Mine / Unassigned / Person ▾ replaces the separate Anyone dropdown (Mine + Liz used to show nothing). New project tasks with no due date or priority get a week out and Normal; `admin project-defaults` backfills open ones. Projects open on Done · 7 days, sorted by due date then priority (done below). Filter row redone for phones (no wrapped "Hide done", no cut-off dates).

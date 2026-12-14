@@ -171,6 +171,9 @@ BQ_TARGETS: list[Target] = [
     # (operator input, see 084) — no new table. NOT a BQ_TARGETS entry.
     # migration 101 (Issue #579): retry columns on payroll_draft_runs (rows only when a draft
     # runs) — no new table. NOT a BQ_TARGETS entry.
+    # migration 108 (Issue #623): employee_advances / employee_advance_files are operator input
+    # (rows only on a console advance save) and employee_advance_adp_sync rows only when a
+    # payroll draft runs. NOT BQ_TARGETS entries.
     # migration 040 (Issue #166): adp_payroll_liability is a sparse paycheck
     # calibration snapshot (check_date), not a nightly freshness signal —
     # intentionally NOT a BQ_TARGETS entry (same class as store_config /
