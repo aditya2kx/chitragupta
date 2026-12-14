@@ -68,7 +68,10 @@ import type {
 import type { PayrollRowWithSolo } from "@/lib/payroll/solo-premium";
 import { advancesForPeriod } from "@/lib/payroll/advances";
 
-type PayrollTableRow = PayrollRowWithSolo & { advance_cents: number | null };
+type PayrollTableRow = PayrollRowWithSolo & {
+  advance_cents: number | null;
+  after_advance: number | null;
+};
 
 export const dynamic = "force-dynamic";
 
@@ -304,7 +307,11 @@ export default async function PayrollPage({
     : new Map<string, number>();
   const tableRows: PayrollTableRow[] = displayRows.map((r) => {
     const cents = periodAdvances.get(r.employee);
-    return { ...r, advance_cents: cents ? -cents : null };
+    return {
+      ...r,
+      advance_cents: cents ? -cents : null,
+      after_advance: r.est_total_pay == null ? null : r.est_total_pay - (cents ?? 0) / 100,
+    };
   });
 
   const periodColumns: ColumnDef<PayrollTableRow>[] = [
@@ -363,15 +370,6 @@ export default async function PayrollPage({
       meta: { format: { kind: "perks" }, wrap: true },
     },
     { accessorKey: "est_total_pay", header: "Est. total", meta: { format: { kind: "dollars" } } },
-    ...(periodAdvances.size
-      ? [
-          {
-            accessorKey: "advance_cents",
-            header: "Advance (deducted)",
-            meta: { format: { kind: "cents" as const } },
-          } satisfies ColumnDef<PayrollTableRow>,
-        ]
-      : []),
     ...(compareToAdp
       ? [
           {
@@ -388,6 +386,20 @@ export default async function PayrollPage({
               format: { kind: "adp_diff" as const, paidKey: "adp_bonus_paid" },
             },
           } satisfies ColumnDef<PayrollRowWithSolo>,
+        ]
+      : []),
+    ...(periodAdvances.size
+      ? [
+          {
+            accessorKey: "advance_cents",
+            header: "Advance (deducted)",
+            meta: { format: { kind: "cents" as const } },
+          } satisfies ColumnDef<PayrollTableRow>,
+          {
+            accessorKey: "after_advance",
+            header: "After advance",
+            meta: { format: { kind: "dollars" as const } },
+          } satisfies ColumnDef<PayrollTableRow>,
         ]
       : []),
   ];
@@ -613,9 +625,9 @@ export default async function PayrollPage({
               {periodAdvances.size ? (
                 <p className="text-xs text-muted-foreground">
                   Advance (deducted) is a wage advance coming out of this check through
-                  ADP&apos;s Advance deduction. It is taken after gross, so Est. total and
-                  the ADP Preview gross don&apos;t change; take-home pay is lower by this
-                  amount (ADP carries any part the check can&apos;t cover to the next one).
+                  ADP&apos;s Advance deduction. It is taken after gross, so Est. total still
+                  matches the ADP Preview gross; After advance is Est. total less the
+                  advance (ADP carries any part the check can&apos;t cover to the next one).
                 </p>
               ) : null}
               {showSolo ? (
