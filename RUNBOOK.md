@@ -2120,11 +2120,18 @@ Every change made from Coverage waits in one sticky **Changes to ADP** tray (loc
   suggestions too), so 3–4 weeks go out in one Apply (which sends the operator's ClickUp draft by
   itself). Its **Send ClickUp message** is the only other action — re-send the draft or post to the team. (Issue #434 retired the card's Save-as-drafts and
   Publish-week buttons.)
-- **Clear weeks** (same card): pick weeks → stages a delete for every shift ADP has in them from tomorrow
+- **Update weeks** (same card), **Re-plan** (default): drafts every upcoming week as if ADP had no shifts
+  from tomorrow on, under the current rules, and stages only the difference for the picked weeks —
+  matching shifts stay; a person's shift is retimed (`shift-edit`), an open shift assigned (`open-assign`),
+  same-hours shifts change hands (`shift-reassign`) or turn open (`shift-to-open`), open shifts retimed
+  (`open-edit`); the rest is deleted / added (`replanChanges`). The sheet shows changes, hours ± and how
+  many published shifts move. One Apply. Use it after a rules change (e.g. handover overlap) or corrected
+  unavailability. Training progress and first-month caps count only what's worked, so a re-planned week
+  re-drafts its training shifts.
+- **Update weeks › Clear everything** (the former Clear weeks): pick weeks → stages a delete for every shift ADP has in them from tomorrow
   on — published (`shift-delete`; the sheet counts them, since staff see them leave their schedule), drafts
   and open shifts (`open-delete`). PTO is never included. After Apply, those hours come back as
-  suggestions, so a re-plan (e.g. after correcting someone's unavailability or shift windows) is: Clear
-  weeks → Apply → Review & add → Apply. One Apply takes at most 160 changes. Agents run the same clear
+  suggestions (Review & add). One Apply takes at most 160 changes. Agents run the same clear
   with `/prod-ops clear-weeks <from> <through> [limit=N] [dry-run]` (`clear_adp_weeks.py`: same rows, one
   batch, starts the Apply job, refuses while another schedule write runs; `limit=1` = one-shift canary;
   counts only in the log).

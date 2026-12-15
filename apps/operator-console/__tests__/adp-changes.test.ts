@@ -9,6 +9,7 @@ import {
   personShifts,
   pruneQueue,
   readStoredQueue,
+  replanChanges,
   shiftError,
   shiftText,
   shiftsInChange,
@@ -307,5 +308,67 @@ describe("paidHoursOfChanges (chart / goal meter)", () => {
     const six: ShiftChange = { kind: "shift-add", date: "2026-11-10", employee: "Lee, Ana", ...T };
     expect(paidHoursOfChanges([six], meal)).toBe(6);
     expect(paidHoursOfChanges([six])).toBe(6);
+  });
+});
+
+describe("replanChanges (Update weeks)", () => {
+  const TODAY = "2026-12-15";
+  const D = "2027-01-04";
+  const t = (startMin: number, endMin: number) => ({ startMin, endMin });
+
+  it("retimes the leaver for the Jan 4 handover and leaves matching shifts alone", () => {
+    const assigned = [
+      { date: D, employee: "Nguyen, Q", ...t(510, 870) },
+      { date: D, employee: "Ho, H", ...t(870, 1170) },
+    ];
+    const planned = [
+      { date: D, employee: "Nguyen, Q", ...t(510, 900) },
+      { date: D, employee: "Ho, H", ...t(870, 1170) },
+    ];
+    expect(replanChanges(planned, assigned, [], TODAY)).toEqual([
+      { kind: "shift-edit", date: D, employee: "Nguyen, Q", ...t(510, 870), to: t(510, 900) },
+    ]);
+  });
+
+  it("prefers assign, swap, unassign and open retime over delete + add", () => {
+    const assigned = [
+      { date: D, employee: "Kim, D", ...t(420, 780) },
+      { date: D, employee: "Lee, A", ...t(780, 1170) },
+    ];
+    const open = [
+      { slot: `${D}|adp|600|900`, date: D, ...t(600, 900) },
+      { slot: `${D}|adp|900|1170`, date: D, ...t(900, 1170) },
+    ];
+    const planned = [
+      { date: D, employee: "Roe, S", ...t(420, 780) },
+      { date: D, employee: null, ...t(780, 1170) },
+      { date: D, employee: "Vu, P", ...t(600, 900) },
+      { date: D, employee: null, ...t(960, 1170) },
+    ];
+    expect(replanChanges(planned, assigned, open, TODAY)).toEqual([
+      { kind: "shift-reassign", date: D, employee: "Kim, D", toEmployee: "Roe, S", ...t(420, 780) },
+      { kind: "open-assign", slot: `${D}|adp|600|900`, date: D, employee: "Vu, P", ...t(600, 900) },
+      { kind: "shift-to-open", date: D, employee: "Lee, A", ...t(780, 1170) },
+      { kind: "open-edit", slot: `${D}|adp|900|1170`, date: D, ...t(900, 1170), to: t(960, 1170) },
+    ]);
+  });
+
+  it("deletes what the plan drops, adds what it needs, skips today and staged shifts", () => {
+    const assigned = [
+      { date: D, employee: "Kim, D", ...t(420, 780) },
+      { date: TODAY, employee: "Kim, D", ...t(420, 780) },
+      { date: D, employee: "Lee, A", ...t(780, 1170) },
+    ];
+    const planned = [
+      { date: D, employee: "Vu, P", ...t(480, 840) },
+      { date: D, employee: null, ...t(1020, 1260) },
+      { date: D, employee: null, ...t(1020, 1260) },
+    ];
+    const staged: AdpChange[] = [{ area: "shift", c: { kind: "shift-delete", date: D, employee: "Lee, A", ...t(780, 1170) } }];
+    expect(replanChanges(planned, assigned, [], TODAY, staged)).toEqual([
+      { kind: "shift-delete", date: D, employee: "Kim, D", ...t(420, 780) },
+      { kind: "shift-add", date: D, employee: "Vu, P", ...t(480, 840) },
+      { kind: "open-add", date: D, count: 2, ...t(1020, 1260) },
+    ]);
   });
 });

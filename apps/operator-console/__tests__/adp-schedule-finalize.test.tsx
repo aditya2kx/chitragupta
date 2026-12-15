@@ -11,7 +11,7 @@ vi.mock("@/app/labor/actions", () => ({
 }));
 vi.mock("@/lib/actions/ActionToast", () => ({ useActionToast: () => ({ push: vi.fn() }) }));
 
-import { AdpScheduleFinalize, type ClearWeek } from "@/components/labor/AdpScheduleFinalize";
+import { AdpScheduleFinalize, type ClearWeek, type UpdateWeek } from "@/components/labor/AdpScheduleFinalize";
 
 const WEEK = "2026-10-26";
 const T = { startMin: 420, endMin: 780 };
@@ -95,7 +95,7 @@ describe("AdpScheduleFinalize: the suggested week goes through the Changes to AD
   });
 });
 
-describe("AdpScheduleFinalize Clear weeks", () => {
+describe("AdpScheduleFinalize Update weeks › Clear everything", () => {
   const DEL: ShiftChange = { kind: "shift-delete", date: "2026-11-03", employee: "Kim, Dee", ...T };
   const OPEN_DEL: ShiftChange = { kind: "open-delete", slot: "2026-11-03|adp|420|780", date: "2026-11-03", ...T };
   const LATER_DEL: ShiftChange = { kind: "shift-delete", date: "2026-11-10", employee: "Roe, Sam", ...T };
@@ -109,8 +109,8 @@ describe("AdpScheduleFinalize Clear weeks", () => {
     return onClear;
   }
   const open = async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Clear weeks" }));
-    await screen.findByText("Clear weeks in ADP");
+    fireEvent.click(screen.getByRole("button", { name: "Update weeks" }));
+    await screen.findByText("Update weeks in ADP");
   };
 
   it("stages nothing until weeks are picked, then that week's published, draft and open deletes", async () => {
@@ -145,7 +145,7 @@ describe("AdpScheduleFinalize Clear weeks", () => {
 
   it("is off when ADP has nothing ahead", () => {
     setupClear([{ weekStart: WEEK, changes: [], published: 0 }]);
-    expect((screen.getByRole("button", { name: "Clear weeks" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Update weeks" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("won't stage more than one Apply can take", async () => {
@@ -156,6 +156,68 @@ describe("AdpScheduleFinalize Clear weeks", () => {
     expect(screen.getByText(/One Apply takes at most 160 changes/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Add 161 deletes to changes" }) as HTMLButtonElement).disabled).toBe(true);
     expect(onClear).not.toHaveBeenCalled();
+  });
+});
+
+describe("AdpScheduleFinalize Update weeks › Re-plan", () => {
+  const EDIT: ShiftChange = {
+    kind: "shift-edit", date: "2026-11-02", employee: "Nguyen, Q", startMin: 510, endMin: 870, to: { startMin: 510, endMin: 900 },
+  };
+  const SWAP: ShiftChange = { kind: "shift-reassign", date: "2026-11-04", employee: "Kim, Dee", toEmployee: "Roe, Sam", ...T };
+  const DEL: ShiftChange = { kind: "shift-delete", date: "2026-11-03", employee: "Kim, Dee", ...T };
+
+  function setupUpdate(updates: UpdateWeek[]) {
+    status.mockResolvedValue({ ok: true, data: { running: null } });
+    const onUpdate = vi.fn();
+    const onClear = vi.fn();
+    const planUpdates = vi.fn(() => updates);
+    render(
+      <AdpScheduleFinalize
+        weekStart={WEEK}
+        weeks={[{ weekStart: WEEK, changes: [] }]}
+        onStage={vi.fn()}
+        clearWeeks={updates.map((u) => ({ weekStart: u.weekStart, changes: [DEL], published: 1 }))}
+        onClear={onClear}
+        planUpdates={planUpdates}
+        onUpdate={onUpdate}
+        enabled
+        meal={MEAL}
+      />,
+    );
+    return { onUpdate, onClear, planUpdates };
+  }
+
+  it("re-plans only when opened, lists just the changes, and stages the picked weeks", async () => {
+    const { onUpdate, planUpdates } = setupUpdate([
+      { weekStart: WEEK, changes: [], published: 0, hoursDelta: 0 },
+      { weekStart: NEXT, changes: [EDIT, SWAP], published: 2, hoursDelta: 0.5 },
+    ]);
+    expect(planUpdates).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Update weeks" }));
+    await screen.findByText("Update weeks in ADP");
+    expect(planUpdates).toHaveBeenCalled();
+    expect(screen.getByRole("radio", { name: "Re-plan" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(screen.getByTestId(`week-${WEEK}`)).getByText("Already fits the rules")).toBeTruthy();
+    expect(weekBox(WEEK).hasAttribute("data-disabled")).toBe(true);
+    expect(within(screen.getByTestId(`week-${NEXT}`)).getByText("2 changes · +0.5h · 2 published")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Pick weeks to update" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(weekBox(NEXT));
+    expect(screen.getByText("→ 8:30 AM–3 PM", { exact: false })).toBeTruthy();
+    expect(screen.getByText("Roe, Sam", { exact: false })).toBeTruthy();
+    expect(screen.getByTestId("update-published").textContent).toMatch(/2 published shifts change — staff see the new schedule/);
+    fireEvent.click(screen.getByRole("button", { name: "Add 2 changes to changes" }));
+    expect(onUpdate).toHaveBeenCalledWith([EDIT, SWAP]);
+  });
+
+  it("still clears a week from the same sheet", async () => {
+    const { onClear, onUpdate } = setupUpdate([{ weekStart: NEXT, changes: [EDIT], published: 1, hoursDelta: 0.5 }]);
+    fireEvent.click(screen.getByRole("button", { name: "Update weeks" }));
+    await screen.findByText("Update weeks in ADP");
+    fireEvent.click(screen.getByRole("radio", { name: "Clear everything" }));
+    fireEvent.click(weekBox(NEXT));
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 delete to changes" }));
+    expect(onClear).toHaveBeenCalledWith([DEL]);
+    expect(onUpdate).not.toHaveBeenCalled();
   });
 });
 

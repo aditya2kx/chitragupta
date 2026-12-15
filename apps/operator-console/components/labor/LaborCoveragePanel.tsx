@@ -114,6 +114,7 @@ import {
   adpShifts,
   pruneQueue,
   readStoredQueue,
+  replanChanges,
   stageAdp,
   stagedShift as stagedShiftIn,
   suggestedChanges,
@@ -147,7 +148,7 @@ import {
   pastLastDay,
 } from "@/lib/labor/schedule-inputs";
 import { payPeriodStartFor } from "@/lib/payroll/openPeriod";
-import { AdpScheduleFinalize } from "@/components/labor/AdpScheduleFinalize";
+import { AdpScheduleFinalize, type UpdateWeek } from "@/components/labor/AdpScheduleFinalize";
 import { DRAFT_COLOR, ShiftDraftSummary } from "@/components/labor/ShiftDraftSummary";
 import {
   OpenShiftDayList,
@@ -1462,13 +1463,13 @@ export function LaborCoveragePanel({
     [trainingHistory],
   );
   const progressFor = useCallback(
-    (t: TrainingRules) =>
+    (t: TrainingRules, days: ReadonlyMap<string, CoveragePersonDay[]> = trainingDays) =>
       trainingProgress({
         todayIso,
         rules: t,
         employees: baseRoster.map((a) => a.employee),
         hireDates,
-        days: trainingDays,
+        days,
         staffedOn: (iso) => windowOn({ staffing: rules.staffing, hours: storeHours }, iso),
       }),
     [todayIso, baseRoster, hireDates, trainingDays, rules.staffing, storeHours],
@@ -1601,9 +1602,17 @@ export function LaborCoveragePanel({
     [updatePicks],
   );
 
-  const buildDrafts = useCallback((r: ScheduleRules) => {
+  // `replan` (Update weeks): draft as if ADP had no shifts or saved plans from tomorrow on, so the
+  // current rules decide every shift; the difference to ADP is what Update weeks stages.
+  const buildDrafts = useCallback((r: ScheduleRules, replan = false) => {
     const { demand, cap } = forecastFor(r.staffing);
     if (!demand?.length) return null;
+    const sched = replan ? scheduledForCoverage.filter((s) => s.date.slice(0, 10) <= todayIso) : scheduledForCoverage;
+    const lanes = replan
+      ? (iso: string) => (iso > todayIso ? buildPersonDaysForDate(iso, actuals, sched, laborTypes) : lanesFor(iso))
+      : lanesFor;
+    const savedPlans = replan ? new Map<string, ReturnType<typeof savedPlan>>() : plans;
+    const pastDays = replan ? new Map([...trainingDays].filter(([iso]) => iso <= todayIso)) : trainingDays;
     const meal: MealRule = { afterMin: r.staffing.mealAfterMin, unpaidMin: r.staffing.unpaidMealMin };
     const unavail = [...unavailability, ...ruleUnavailability(r.staffRules)];
     const staffedOn = (iso: string) => windowOn({ staffing: r.staffing, hours: storeHours }, iso);
@@ -1625,7 +1634,7 @@ export function LaborCoveragePanel({
       ...limits.get(a.employee),
     }));
     // One-time requirement: what a new hire does in one week's draft counts toward the next.
-    const progress = progressFor(r.staffing.training);
+    const progress = progressFor(r.staffing.training, pastDays);
     const trainingLeft = new Map<string, TrainingLeft>(
       [...progress.values()].filter(isTraining).map((t) => [t.employee, trainingLeftOf(t)]),
     );
@@ -1640,7 +1649,7 @@ export function LaborCoveragePanel({
       ),
     ].sort();
     // Someone with no ADP shift yet starts their first month at their first drafted shift.
-    const months = new Map(firstMonth);
+    const months = new Map(replan ? firstMonths({ todayIso, employees: baseRoster.map((a) => a.employee), days: pastDays }) : firstMonth);
     const periodShifts = new Map<string, Map<string, number>>();
     const shiftsInPeriod = (iso: string) => {
       const start = payPeriodStartFor(iso);
@@ -1649,7 +1658,7 @@ export function LaborCoveragePanel({
         counts = new Map();
         for (let i = 0; i < 14; i++) {
           const d = shiftCalendarDate(start, "day", i);
-          for (const p of buildPersonDaysForDate(d, actuals, scheduledForCoverage, laborTypes))
+          for (const p of buildPersonDaysForDate(d, actuals, sched, laborTypes))
             counts.set(p.employee, (counts.get(p.employee) ?? 0) + 1);
         }
         periodShifts.set(start, counts);
@@ -1663,18 +1672,18 @@ export function LaborCoveragePanel({
       return demand.find((c) => c.dow === dow && c.hour === hour)?.orders ?? 0;
     };
     const draftWeek = (weekStart: string) => {
-      const weekPicks = plans.has(weekStart) ? openShiftPicks(picks[weekStart]) : (picks[weekStart] ?? {});
+      const weekPicks = savedPlans.has(weekStart) ? openShiftPicks(picks[weekStart]) : (picks[weekStart] ?? {});
       const pins = new Map(Object.entries(weekPicks));
       const roster = capFirstMonth(fullRoster, weekStart, months, r.staffing.firstMonthWeekHours);
       const days = Array.from({ length: 7 }, (_, i) => shiftCalendarDate(weekStart, "day", i));
-      const peopleByDay = new Map(days.map((iso) => [iso, lanesFor(iso)]));
+      const peopleByDay = new Map(days.map((iso) => [iso, lanes(iso)]));
       // Cleared in an earlier week: no longer a new hire. A saved week's draft is discarded, so it counts nothing.
       for (const [name, l] of trainingLeft) if (!l.open && !l.close) trainingLeft.delete(name);
-      const left = plans.has(weekStart) ? new Map(trainingLeft) : trainingLeft;
+      const left = savedPlans.has(weekStart) ? new Map(trainingLeft) : trainingLeft;
       const trainingOn = (iso: string, drafted: DraftShift[]): DraftTraining | undefined => {
         if (!left.size) return undefined;
         const on = [
-          ...buildPersonDaysForDate(iso, actuals, scheduledForCoverage, null).flatMap((p) =>
+          ...buildPersonDaysForDate(iso, actuals, sched, null).flatMap((p) =>
             p.segments.map((g): [string, number, number] => [p.employee, g.startMin, g.endMin]),
           ),
           ...drafted.flatMap((s): [string, number, number][] => (s.employee ? [[s.employee, s.startMin, s.endMin]] : [])),
@@ -1975,13 +1984,13 @@ export function LaborCoveragePanel({
         freed ||= saved > 0;
       }
 
-      const plan = plans.get(weekStart);
+      const plan = savedPlans.get(weekStart);
       const byDay = new Map<string, DraftShift[]>();
       for (const d of state) {
         const shifts = plan
           ? [...d.shifts.filter((s) => s.fillsOpen), ...plan
               .filter((s) => s.date === d.iso)
-              .map((s, _i, day) => planShift(s, lanesFor(d.iso), meal, day))
+              .map((s, _i, day) => planShift(s, lanes(d.iso), meal, day))
               // Saved before the person left: their slot still needs covering, so it reads as open.
               .map((x) => (x.employee && active && !active.has(x.employee) && (!x.inAdp || x.adpOpen) ? { ...x, employee: null } : x))]
           : d.shifts;
@@ -2016,7 +2025,7 @@ export function LaborCoveragePanel({
                   floor: d.minOnly,
                   orders: d.mins.map((t) => ordersAt(d.iso, t)),
                 })),
-                shifts: adpShifts(scheduledForCoverage, todayIso, shiftCalendarDate(weekStart, "day", 6)).filter(
+                shifts: adpShifts(sched, todayIso, shiftCalendarDate(weekStart, "day", 6)).filter(
                   (x) => x.date >= weekStart,
                 ),
                 weekHours,
@@ -2087,6 +2096,7 @@ export function LaborCoveragePanel({
     active,
     progressFor,
     firstMonth,
+    trainingDays,
     storeHours,
     soloOrders,
   ]);
@@ -2381,6 +2391,35 @@ export function LaborCoveragePanel({
     [suggestedWeeks, upcoming, strip, lanesFor, todayIso, trayChanges],
   );
 
+  // Update weeks: each upcoming week re-planned under the current rules, as the fewest ADP changes
+  // that get there. Drafted only when the sheet opens — a second full draft is too slow per render.
+  const planUpdates = useCallback((): UpdateWeek[] => {
+    const replanned = buildDrafts(rules, true);
+    if (!replanned) return [];
+    const meal: MealRule = { afterMin: rules.staffing.mealAfterMin, unpaidMin: rules.staffing.unpaidMealMin };
+    return suggestedWeeks.map(({ weekStart }) => {
+      const weekEnd = shiftCalendarDate(weekStart, "day", 6);
+      const planned = [...(replanned.weeks.get(weekStart)?.byDay.values() ?? [])]
+        .flat()
+        .filter((s) => s.date > todayIso)
+        .map(({ date, employee, startMin, endMin, hours }) => ({ date, employee, startMin, endMin, hours }));
+      const all = adpShifts(upcoming ?? [], todayIso, weekEnd).filter((d) => d.date >= weekStart);
+      const open = strip
+        .filter((iso) => iso >= weekStart && iso <= weekEnd && iso > todayIso)
+        .flatMap((iso) => openSlotsOn(iso, lanesFor(iso)).map(({ seg, slot }) => ({ slot, date: iso, startMin: seg.startMin, endMin: seg.endMin })));
+      const changes = replanChanges(planned, all, open, todayIso, trayChanges);
+      const published = new Set(all.filter((d) => !d.draft).map((d) => `${d.employee}|${d.date}|${d.startMin}-${d.endMin}`));
+      const before = [...all, ...open].reduce((a, d) => a + paidHours(d.startMin, d.endMin, meal), 0);
+      return {
+        weekStart,
+        changes,
+        published: changes.filter((c) => "employee" in c && c.kind !== "shift-add" && published.has(`${c.employee}|${c.date}|${c.startMin}-${c.endMin}`)).length,
+        hoursDelta: planned.reduce((a, s) => a + s.hours, 0) - before,
+      };
+    });
+  }, [buildDrafts, rules, suggestedWeeks, upcoming, todayIso, strip, lanesFor, trayChanges]);
+  const stageUpdates = useCallback((changes: ShiftChange[]) => changes.forEach(stageShift), [stageShift]);
+
   const cutChanges = useMemo(() => cutsToChanges(weekDraft?.capped?.cuts ?? []), [weekDraft]);
   const dayCuts = useMemo(
     () => (showDraft ? allCuts.filter((c) => c.date === activeDay) : []),
@@ -2487,6 +2526,8 @@ export function LaborCoveragePanel({
               onStage={stageSuggestions}
               clearWeeks={clearWeeks}
               onClear={stageClear}
+              planUpdates={planUpdates}
+              onUpdate={stageUpdates}
               enabled={adpWriteEnabled}
               meal={{ afterMin: rules.staffing.mealAfterMin, unpaidMin: rules.staffing.unpaidMealMin }}
             />

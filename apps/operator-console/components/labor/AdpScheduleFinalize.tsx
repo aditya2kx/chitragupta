@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { schedulePushStatusAction, sendPublishMessageAction, type ScheduleWriteRun } from "@/app/labor/actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import { useConsoleAction } from "@/lib/actions/useConsoleAction";
 import {
   MAX_CHANGES,
   paidHoursOfChanges,
+  SHIFT_LABEL,
   shiftsInChange,
   timeText,
   type ShiftChange,
@@ -75,17 +76,32 @@ function ChangeList({ changes, meal }: { changes: ShiftChange[]; meal?: MealRule
                 key={`${c.kind}-${"employee" in c ? c.employee : "open"}-${c.startMin}-${c.endMin}-${i}`}
                 className="flex items-center justify-between gap-3 px-3 py-1.5 text-sm"
               >
-                <span className="tabular-nums">{timeText(c)}</span>
+                <span className="tabular-nums">
+                  {timeText(c)}
+                  {c.kind === "shift-edit" || c.kind === "open-edit" ? (
+                    <span className="text-muted-foreground"> → {timeText(c.to)}</span>
+                  ) : null}
+                </span>
                 <span className="flex min-w-0 items-center gap-2">
-                  {c.kind === "open-add" || c.kind === "open-delete" ? (
+                  {c.kind === "open-add" || c.kind === "open-delete" || c.kind === "open-edit" ? (
                     <Badge variant="outline" className={cn("font-normal", c.kind === "open-delete" && "line-through")}>
                       {c.kind === "open-add" && c.count > 1 ? `${c.count} open shifts` : "Open shift"}
                     </Badge>
                   ) : (
                     <span className={cn("truncate font-medium", c.kind === "shift-delete" && "text-muted-foreground line-through")}>
-                      {"employee" in c ? c.employee : ""}
+                      {c.kind === "open-assign" ? "Open shift" : "employee" in c ? c.employee : ""}
+                      {c.kind === "shift-reassign" || c.kind === "open-assign" ? (
+                        <span className="font-normal text-muted-foreground"> → </span>
+                      ) : null}
+                      {c.kind === "shift-reassign" ? c.toEmployee : c.kind === "open-assign" ? c.employee : null}
+                      {c.kind === "shift-to-open" ? <span className="font-normal text-muted-foreground"> → Open shift</span> : null}
                     </span>
                   )}
+                  {c.kind === "shift-edit" || c.kind === "open-edit" || c.kind === "shift-reassign" || c.kind === "shift-to-open" || c.kind === "open-assign" ? (
+                    <Badge variant="outline" className="font-normal">
+                      {SHIFT_LABEL[c.kind]}
+                    </Badge>
+                  ) : null}
                   {c.kind === "shift-publish" ? (
                     <Badge variant="secondary" className="font-normal">
                       ADP draft
@@ -145,6 +161,14 @@ function WeekPicker({
  */
 export type ClearWeek = SuggestedWeek & { published: number; inChanges?: number };
 
+/** One upcoming week re-planned under the current rules: the ADP changes that get there. */
+export type UpdateWeek = SuggestedWeek & {
+  /** How many of `changes` move or remove a shift staff can already see. */
+  published: number;
+  /** Paid hours the week gains (or, negative, loses). */
+  hoursDelta: number;
+};
+
 export type SuggestedWeek = {
   weekStart: string;
   /** Suggested shifts ADP doesn't have yet, and ADP drafts to publish — minus what's already in the tray. */
@@ -161,6 +185,8 @@ export function AdpScheduleFinalize({
   onStage,
   clearWeeks = [],
   onClear,
+  planUpdates,
+  onUpdate,
   enabled,
   meal,
 }: {
@@ -172,6 +198,9 @@ export function AdpScheduleFinalize({
   /** Per upcoming week, the deletes that would clear its ADP shifts (published, drafts, open) from tomorrow on. */
   clearWeeks?: ClearWeek[];
   onClear?: (changes: ShiftChange[]) => void;
+  /** Re-plans every upcoming week under the current rules (slow: called when the Update sheet opens). */
+  planUpdates?: () => UpdateWeek[];
+  onUpdate?: (changes: ShiftChange[]) => void;
   /** CONSOLE_ADP_SCHEDULE_WRITE: gates the ClickUp message (the tray gates Apply itself). */
   enabled: boolean;
   /** Staffing meal rule — hour totals match the chart / weekly goal (paid, not wall-clock). */
@@ -181,9 +210,11 @@ export function AdpScheduleFinalize({
   // Right after a click the Cloud Run execution may not be listed yet; keep polling meanwhile.
   const [graceUntil, setGraceUntil] = useState(0);
   const [sentTo, setSentTo] = useState<"dm" | "channel" | null>(null);
-  const [sheet, setSheet] = useState<"add" | "message" | "clear" | null>(null);
-  // Clearing deletes shifts, so no week starts ticked.
+  const [sheet, setSheet] = useState<"add" | "message" | "update" | null>(null);
+  const [mode, setMode] = useState<"replan" | "clear">("replan");
+  // Updating moves or deletes shifts, so no week starts ticked.
   const [clearPicked, setClearPicked] = useState<Set<string>>(() => new Set());
+  const updates = useMemo(() => (sheet === "update" && planUpdates ? planUpdates() : []), [sheet, planUpdates]);
   // One week selection for both sheets: the weeks just added are the weeks to announce.
   const [picked, setPicked] = useState<Set<string>>(() => new Set([weekStart]));
   const [pickedFor, setPickedFor] = useState(weekStart);
@@ -232,7 +263,12 @@ export function AdpScheduleFinalize({
   const clearPublished = clearWeeks.filter((w) => clearPicked.has(w.weekStart)).reduce((n, w) => n + w.published, 0);
   const publishedBy = new Map(clearWeeks.map((w) => [w.weekStart, w.published]));
   const inChangesBy = new Map(clearWeeks.map((w) => [w.weekStart, w.inChanges ?? 0]));
-  const tooMany = clearChanges.length > MAX_CHANGES;
+  const updateBy = new Map(updates.map((w) => [w.weekStart, w]));
+  const updateWeeks = updates.filter((w) => clearPicked.has(w.weekStart));
+  const updateChanges = updateWeeks.flatMap((w) => w.changes);
+  const updatePublished = updateWeeks.reduce((n, w) => n + w.published, 0);
+  const replanning = mode === "replan" && planUpdates != null;
+  const tooMany = (replanning ? updateChanges : clearChanges).length > MAX_CHANGES;
   const toggleClear = (week: string, on: boolean) =>
     setClearPicked((prev) => {
       const next = new Set(prev);
@@ -334,19 +370,19 @@ export function AdpScheduleFinalize({
         >
           {messaging ? (toChannel ? "Posting to Shift Coverage…" : "Sending ClickUp message…") : "Send ClickUp message"}
         </Button>
-        {onClear ? (
+        {onClear || planUpdates ? (
           <Button
             size="sm"
             variant="ghost"
-            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-            disabled={clearable.length === 0 && !clearWeeks.some((w) => w.inChanges)}
-            title="Remove every shift ADP has in the weeks you pick, so the suggestions start fresh"
+            disabled={planUpdates ? clearWeeks.length === 0 : clearable.length === 0 && !clearWeeks.some((w) => w.inChanges)}
+            title="Re-plan the weeks you pick with the current rules, or clear them, changing only what's needed in ADP"
             onClick={() => {
               setClearPicked(new Set());
-              setSheet("clear");
+              setMode(planUpdates ? "replan" : "clear");
+              setSheet("update");
             }}
           >
-            Clear weeks
+            Update weeks
           </Button>
         ) : null}
       </div>
@@ -400,72 +436,147 @@ export function AdpScheduleFinalize({
                 <SheetClose render={<Button variant="outline">Cancel</Button>} />
               </SheetFooter>
             </>
-          ) : sheet === "clear" ? (
+          ) : sheet === "update" ? (
             <>
               <SheetHeader>
-                <SheetTitle>Clear weeks in ADP</SheetTitle>
+                <SheetTitle>Update weeks in ADP</SheetTitle>
                 <SheetDescription>
-                  Removes every shift ADP has in the weeks you pick, from tomorrow on: published, drafts and
-                  open shifts. Nothing changes in ADP until you press Apply to ADP; after that the suggestions
-                  for those weeks start fresh, and you add them with Review &amp; add.
+                  {replanning
+                    ? "Re-plans the weeks you pick with the current scheduling rules, from tomorrow on, and lists only what ADP needs: new times, swaps, adds and removals. Shifts that already fit stay as they are."
+                    : "Removes every shift ADP has in the weeks you pick, from tomorrow on: published, drafts and open shifts. After Apply the suggestions for those weeks start fresh, and you add them with Review & add."}{" "}
+                  Nothing changes in ADP until you press Apply to ADP.
                 </SheetDescription>
               </SheetHeader>
-              <WeekPicker
-                weeks={clearWeeks.map((w) => w.weekStart)}
-                picked={clearPicked}
-                onToggle={toggleClear}
-                detail={(w) => {
-                  const list = clearBy.get(w) ?? [];
-                  const n = list.reduce((a, c) => a + shiftsInChange(c), 0);
-                  const published = publishedBy.get(w) ?? 0;
-                  const staged = inChangesBy.get(w) ?? 0;
-                  const stagedText = `${staged} already in your changes`;
-                  if (list.length) {
-                    return {
-                      text: [
-                        `${plural(n, "shift")} · ${paidHoursOfChanges(list, meal).toFixed(1)}h`,
-                        published ? `${published} published` : "",
-                        staged ? stagedText : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" · "),
-                    };
-                  }
-                  return staged
-                    ? { text: `${plural(staged, "shift")} in your changes — Apply to remove`, disabled: true }
-                    : { text: "Nothing in ADP to clear", disabled: true };
-                }}
-              />
-              {tooMany ? (
-                <p className="px-4 text-xs text-destructive">
-                  One Apply takes at most {MAX_CHANGES} changes — pick fewer weeks, Apply, then clear the rest.
-                </p>
+              {planUpdates && onClear ? (
+                <div role="radiogroup" aria-label="How to update" className="mx-4 grid grid-cols-2 gap-1 rounded-lg border p-1">
+                  {(
+                    [
+                      ["replan", "Re-plan"],
+                      ["clear", "Clear everything"],
+                    ] as const
+                  ).map(([m, text]) => (
+                    <Button
+                      key={m}
+                      role="radio"
+                      aria-checked={mode === m}
+                      size="sm"
+                      variant={mode === m ? "secondary" : "ghost"}
+                      className="min-h-11 sm:min-h-8"
+                      onClick={() => setMode(m)}
+                    >
+                      {text}
+                    </Button>
+                  ))}
+                </div>
               ) : null}
-              {clearPublished ? (
-                <p className="px-4 text-xs text-destructive" data-testid="clear-published">
-                  {plural(clearPublished, "published shift")} — staff see {clearPublished === 1 ? "it" : "them"} leave
-                  their schedule when you Apply.
-                </p>
-              ) : null}
-              {clearChanges.length ? (
-                <p className="px-4 text-xs text-muted-foreground">
-                  These come back as suggestions after Apply, so Review &amp; add can re-plan them.
-                </p>
-              ) : null}
-              <ChangeList changes={clearChanges} meal={meal} />
-              <SheetFooter>
-                <Button
-                  variant="destructive"
-                  disabled={clearChanges.length === 0 || tooMany}
-                  onClick={() => {
-                    onClear!(clearChanges);
-                    setSheet(null);
-                  }}
-                >
-                  {clearChanges.length ? `Add ${plural(clearCount, "delete")} to changes` : "Pick weeks to clear"}
-                </Button>
-                <SheetClose render={<Button variant="outline">Cancel</Button>} />
-              </SheetFooter>
+              {replanning ? (
+                <>
+                  <WeekPicker
+                    weeks={updates.map((w) => w.weekStart)}
+                    picked={clearPicked}
+                    onToggle={toggleClear}
+                    detail={(w) => {
+                      const u = updateBy.get(w);
+                      if (!u?.changes.length) return { text: "Already fits the rules", disabled: true };
+                      const d = Math.round(u.hoursDelta * 10) / 10;
+                      return {
+                        text: [
+                          plural(u.changes.length, "change"),
+                          d ? `${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}h` : "same hours",
+                          u.published ? `${u.published} published` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · "),
+                      };
+                    }}
+                  />
+                  {tooMany ? (
+                    <p className="px-4 text-xs text-destructive">
+                      One Apply takes at most {MAX_CHANGES} changes — pick fewer weeks, Apply, then update the rest.
+                    </p>
+                  ) : null}
+                  {updatePublished ? (
+                    <p className="px-4 text-xs text-muted-foreground" data-testid="update-published">
+                      {plural(updatePublished, "published shift")} change{updatePublished === 1 ? "s" : ""} — staff see the
+                      new schedule when you Apply.
+                    </p>
+                  ) : null}
+                  <ChangeList changes={updateChanges} meal={meal} />
+                  <SheetFooter>
+                    <Button
+                      disabled={updateChanges.length === 0 || tooMany}
+                      onClick={() => {
+                        onUpdate!(updateChanges);
+                        setSheet(null);
+                      }}
+                    >
+                      {updateChanges.length
+                        ? `Add ${plural(updateChanges.length, "change")} to changes${updateWeeks.length > 1 ? ` · ${updateWeeks.length} weeks` : ""}`
+                        : "Pick weeks to update"}
+                    </Button>
+                    <SheetClose render={<Button variant="outline">Cancel</Button>} />
+                  </SheetFooter>
+                </>
+              ) : (
+                <>
+                  <WeekPicker
+                    weeks={clearWeeks.map((w) => w.weekStart)}
+                    picked={clearPicked}
+                    onToggle={toggleClear}
+                    detail={(w) => {
+                      const list = clearBy.get(w) ?? [];
+                      const n = list.reduce((a, c) => a + shiftsInChange(c), 0);
+                      const published = publishedBy.get(w) ?? 0;
+                      const staged = inChangesBy.get(w) ?? 0;
+                      const stagedText = `${staged} already in your changes`;
+                      if (list.length) {
+                        return {
+                          text: [
+                            `${plural(n, "shift")} · ${paidHoursOfChanges(list, meal).toFixed(1)}h`,
+                            published ? `${published} published` : "",
+                            staged ? stagedText : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · "),
+                        };
+                      }
+                      return staged
+                        ? { text: `${plural(staged, "shift")} in your changes — Apply to remove`, disabled: true }
+                        : { text: "Nothing in ADP to clear", disabled: true };
+                    }}
+                  />
+                  {tooMany ? (
+                    <p className="px-4 text-xs text-destructive">
+                      One Apply takes at most {MAX_CHANGES} changes — pick fewer weeks, Apply, then clear the rest.
+                    </p>
+                  ) : null}
+                  {clearPublished ? (
+                    <p className="px-4 text-xs text-destructive" data-testid="clear-published">
+                      {plural(clearPublished, "published shift")} — staff see {clearPublished === 1 ? "it" : "them"} leave
+                      their schedule when you Apply.
+                    </p>
+                  ) : null}
+                  {clearChanges.length ? (
+                    <p className="px-4 text-xs text-muted-foreground">
+                      These come back as suggestions after Apply, so Review &amp; add can re-plan them.
+                    </p>
+                  ) : null}
+                  <ChangeList changes={clearChanges} meal={meal} />
+                  <SheetFooter>
+                    <Button
+                      variant="destructive"
+                      disabled={clearChanges.length === 0 || tooMany}
+                      onClick={() => {
+                        onClear!(clearChanges);
+                        setSheet(null);
+                      }}
+                    >
+                      {clearChanges.length ? `Add ${plural(clearCount, "delete")} to changes` : "Pick weeks to clear"}
+                    </Button>
+                    <SheetClose render={<Button variant="outline">Cancel</Button>} />
+                  </SheetFooter>
+                </>
+              )}
             </>
           ) : sheet === "message" ? (
             <>
