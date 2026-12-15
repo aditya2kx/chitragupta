@@ -12,6 +12,11 @@ are refused.
 
 Steps: {"goto": url} {"click": label} {"try_click": label} {"profile": "Last, First"}
        {"payroll_info": true} {"wait": ms} {"shot": name}
+
+One write step, only with --allow-write (BHAGA_ADP_SETUP_WRITE=1):
+       {"add_rate": {"employee": "Last, First", "rate": 16.25}} — People → Payroll info →
+       Add a new rate → Save rate. Skipped when the rate is already on the profile; fails
+       unless the default rate is unchanged afterwards.
 """
 from __future__ import annotations
 
@@ -55,6 +60,25 @@ def decode_steps(b64: str) -> list[dict]:
     if not isinstance(steps, list) or not all(isinstance(s, dict) and len(s) == 1 for s in steps):
         raise ValueError("steps must be a JSON list of one-key objects")
     return steps
+
+
+def rate_cards(cards: list[dict]) -> list[tuple[float, bool]]:
+    """(rate, is_default) per Payroll info pay-rate card that has rendered its rate."""
+    out = []
+    for c in cards:
+        m = re.fullmatch(r"\$\s*([0-9,]+(?:\.[0-9]+)?)", (c.get("rate_text") or "").strip())
+        if m:
+            out.append((float(m.group(1).replace(",", "")), "default" in (c.get("label") or "").lower()))
+    return out
+
+
+def add_rate_outcome(before: list[tuple[float, bool]], after: list[tuple[float, bool]], rate: float) -> str:
+    """'ok' only when the new rate is on the profile and the default rate did not move."""
+    if not any(abs(r - rate) < 0.005 for r, _ in after):
+        return "rate_missing"
+    if [r for r, d in before if d] != [r for r, d in after if d]:
+        return "default_changed"
+    return "ok"
 
 
 def refused(label: str) -> bool:
@@ -102,7 +126,39 @@ def _shot(page, name: str, out: pathlib.Path, today: datetime.date, n: int) -> N
         print(f"[adp_explore] BREADCRUMB evidence {upload_evidence(f, refresh_date=today)}")
 
 
-def run(store: str, steps: list[dict], *, headless: bool = True) -> int:
+def _cards_on_profile(page, employee: str, dashboard: str) -> list[tuple[float, bool]]:
+    pib._open_profile(page, employee, dashboard_url=dashboard)
+    return rate_cards(pib._read_payroll_info(page)["cards"])
+
+
+def add_rate(page, employee: str, rate: float, *, dashboard: str, shot) -> int:
+    before = _cards_on_profile(page, employee, dashboard)
+    print(f"[adp_setup] add_rate {employee!r} rate={rate} before={before}")
+    if not before:
+        print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_rate_cards")
+        return 1
+    if any(abs(r - rate) < 0.005 for r, _ in before):
+        print(f"[adp_setup] BREADCRUMB add_rate_already {employee!r} rate={rate}")
+        return 0
+    if not _click(page, "Add a new rate"):
+        print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_add_link")
+        return 1
+    page.wait_for_timeout(2500)
+    box = page.get_by_label("Hourly rate")
+    if not box.count():
+        box = page.locator("input:visible")
+    box.first.fill(f"{rate:.2f}")
+    shot("add-rate-filled")
+    page.get_by_role("button", name="Save rate").first.click(timeout=8_000)
+    page.wait_for_timeout(4000)
+    shot("add-rate-saved")
+    after = _cards_on_profile(page, employee, dashboard)
+    outcome = add_rate_outcome(before, after, rate)
+    print(f"[adp_setup] BREADCRUMB add_rate_{outcome} {employee!r} rate={rate} before={before} after={after}")
+    return 0 if outcome == "ok" else 1
+
+
+def run(store: str, steps: list[dict], *, headless: bool = True, allow_write: bool = False) -> int:
     today = datetime.date.today()
     out = pathlib.Path(tempfile.mkdtemp(prefix="adp-explore-"))
     n = 0
@@ -124,6 +180,17 @@ def run(store: str, steps: list[dict], *, headless: bool = True) -> int:
                     if not hit and kind == "click":
                         _shot(page, f"missing-{arg}", out, today, n)
                         return 1
+                elif kind == "add_rate":
+                    if not allow_write:
+                        print("[adp_setup] BREADCRUMB add_rate_refused (BHAGA_ADP_SETUP_WRITE unset)")
+                        return 1
+                    rc = add_rate(
+                        page, str(arg["employee"]), float(arg["rate"]), dashboard=dashboard,
+                        shot=lambda name, _n=n: _shot(page, name, out, today, _n),
+                    )
+                    if rc:
+                        return rc
+                    continue
                 elif kind == "profile":
                     pib._open_profile(page, str(arg), dashboard_url=dashboard)
                 elif kind == "payroll_info":
@@ -150,8 +217,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--store", required=True)
     ap.add_argument("--steps", required=True, help="base64url JSON list of steps")
     ap.add_argument("--headed", action="store_true")
+    ap.add_argument("--allow-write", action="store_true", help="permit the add_rate step")
     a = ap.parse_args(argv)
-    return run(a.store, decode_steps(a.steps), headless=not a.headed)
+    return run(a.store, decode_steps(a.steps), headless=not a.headed, allow_write=a.allow_write)
 
 
 if __name__ == "__main__":

@@ -3072,7 +3072,10 @@ def _run_refresh(run_id: str) -> int:
         from agents.bhaga.scripts import adp_explore  # noqa: PLC0415
         store = os.environ.get("BHAGA_STORE") or args.store
         print(f"[adp-explore] store={store}")
-        return adp_explore.main(["--store", store, "--steps", explore_steps])
+        argv = ["--store", store, "--steps", explore_steps]
+        if os.environ.get("BHAGA_ADP_SETUP_WRITE") == "1":
+            argv.append("--allow-write")
+        return adp_explore.main(argv)
 
     # Console Labor "Save to ADP as drafts" / "Publish week" (Issue #337): ADP
     # Team Schedule writes only, each an operator-confirmed click.

@@ -2,7 +2,7 @@ import base64
 import json
 import unittest
 
-from agents.bhaga.scripts.adp_explore import decode_steps, refused
+from agents.bhaga.scripts.adp_explore import add_rate_outcome, decode_steps, rate_cards, refused
 
 
 def b64(steps) -> str:
@@ -27,6 +27,26 @@ class TestAdpExplore(unittest.TestCase):
     def test_navigation_is_allowed(self):
         for label in ("Add Pay Rate", "Company", "Payroll info", "Earnings", "Settings"):
             self.assertFalse(refused(label), label)
+
+
+class TestAddRate(unittest.TestCase):
+    CRUZ = [{"rate_text": "$15.2500", "label": "Default rate", "date_text": "effective from 10/29/2026"}]
+
+    def test_cards_parse_with_default_flag(self):
+        cards = self.CRUZ + [{"rate_text": "$16.2500", "label": "", "date_text": ""}, {"rate_text": "", "label": ""}]
+        self.assertEqual(rate_cards(cards), [(15.25, True), (16.25, False)])
+
+    def test_added_beside_the_default_is_ok(self):
+        before = rate_cards(self.CRUZ)
+        self.assertEqual(add_rate_outcome(before, before + [(16.25, False)], 16.25), "ok")
+
+    def test_a_new_rate_that_became_the_default_fails(self):
+        before = rate_cards(self.CRUZ)
+        self.assertEqual(add_rate_outcome(before, [(15.25, False), (16.25, True)], 16.25), "default_changed")
+
+    def test_a_save_that_did_not_land_fails(self):
+        before = rate_cards(self.CRUZ)
+        self.assertEqual(add_rate_outcome(before, before, 16.25), "rate_missing")
 
 
 if __name__ == "__main__":
