@@ -100,6 +100,24 @@
     "credential_handle": "jarvis-clickup-palmetto-pat",
     "_doc": "Source channel where the upstream Google-review automation posts each new review. Read by skills/clickup_chat via PAT in Keychain."
   },
+  "slack": {
+    "team_id": "TC5MS0JEA",
+    "workspace": "palmettosuperfoods.slack.com",
+    "running_channel": {
+      "id": "C0CMU7EC3JQ",
+      "name": "running-austin-mueller-palmetto"
+    },
+    "shift_coverage_channel": {
+      "id": "C0CMNH6S146",
+      "name": "shifts-coverage-trade-austin-mueller"
+    },
+    "drafts_channel": {
+      "id": "C0CLX9XK396",
+      "name": "palmetto-app-drafts"
+    },
+    "operator_user_id": "U0971TA8SLB",
+    "_doc": "Austin's crew chat moved to Slack (channels created 2026-11-28). Only the schedule publish note (adp_schedule_write.notify_published) reads this today; team pulse and the unavailability reminder keep the destination stored in their automations rows (still ClickUp) until those rows are switched."
+  },
   "square": {
     "credential_handle": "jarvis-square-palmetto",
     "oauth_secret": "square_palmetto_oauth",

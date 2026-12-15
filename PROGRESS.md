@@ -1,3 +1,7 @@
+## 2026-12-15 — Schedule publish note posts to Slack for Slack stores (Austin moved off ClickUp)
+
+The console's "Post to Shift Coverage" for the Jan 4–18 weeks reported success but landed in the old ClickUp Shift Coverage channel: `adp_schedule_write.notify_published` only knew `clickup.*` and Austin's profile had no `slack` block (Houston's publish would have failed outright on the missing `clickup` key). Austin's profile now carries its Slack channels (`#shifts-coverage-trade-austin-mueller`, `#running-austin-mueller-palmetto`), and `notify_published` posts through the Slack bot whenever the profile has a `slack` block. The console button is now "Send schedule message". Team pulse and the unavailability reminder for Austin still follow their stored automation rows (ClickUp) until those rows are switched.
+
 ## 2026-12-15 — Solo-shift premium can be switched off ahead of time
 
 New `bhaga.store_config` key `solo_shift_end_date` (first date the premium stops, exclusive; blank = open-ended). `solo_shift.attribute_day` treats a day on or after it as not eligible, so the nightly materialize, `/payroll` and the draft all drop the premium from that date with no deploy. Set it with `/prod-ops solo-premium-end 2027-01-04 [store=houston]` (or `clear`); the previous value is kept in the row's notes. Days before the end date are untouched. Docs: `RUNBOOK.md` solo-shift table, `DOMAIN.md` §4.

@@ -127,10 +127,14 @@ class AcceptVariedCopyTests(unittest.TestCase):
 
 
 class StoreChatTests(unittest.TestCase):
-    """Austin seeds ClickUp; Houston (profile ``slack`` block) seeds a Slack DM draft and posts via Slack."""
+    """Stores with a profile ``slack`` block (Houston, Austin) seed a Slack draft and post via Slack."""
 
     def test_defaults_per_store(self):
-        self.assertEqual(tp.chat_defaults("palmetto", "running_channel")["destination"], "dm")
+        self.assertEqual(tp.chat_defaults("palmetto", "running_channel"), {
+            "destination": "slack_drafts", "channel_id": "C0CMU7EC3JQ",
+            "dm_user_id": "U0971TA8SLB", "workspace_id": "TC5MS0JEA",
+        })
+        self.assertEqual(tp.chat_defaults("palmetto", "shift_coverage_channel")["channel_id"], "C0CMNH6S146")
         self.assertEqual(tp.chat_defaults("houston", "running_channel"), {
             "destination": "slack_drafts", "channel_id": "C0CLVRS97NC",
             "dm_user_id": "U0971TA8SLB", "workspace_id": "TC5MS0JEA",

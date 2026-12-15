@@ -2234,7 +2234,12 @@ line per active hourly person (`unavailability_reminder.unmarked_mentions`, pend
 unavailability) naming the picked weeks they left empty. **Send me a draft** types it, with a
 "copy and post" header, into the operator's private `#jarvis-drafts` channel (the reminder's
 `DRAFTS_CHANNEL_ID`); **Post to Shift Coverage** (`BHAGA_SCHEDULE_MESSAGE_TO=channel`) types
-`team_post` only — from `@everyone`, no header — into `clickup.shift_coverage_channel`. Both go
+`team_post` only — from `@everyone`, no header — into `clickup.shift_coverage_channel`. A store whose
+profile has a `slack` block (Houston; Austin since 2026-12-15, whose crew chat moved to Slack) posts both
+through the Palmetto Slack bot instead: the team note to `slack.shift_coverage_channel`, the draft to
+`slack.drafts_channel`, `<@id>` tags from the Slack roster; a Slack failure logs
+`BREADCRUMB adp_publish_dm … error=…` and the console shows the send as failed (the bot must be a member of a
+private channel, else `channel_not_found`). Otherwise both go
 through the ClickUp web app (`skills/clickup_browser`, the reminder's stored session) so `@everyone`
 and people are real mentions (the API stores them as text, Issue #435); if the browser fails the API
 sends the same text — the draft as a DM to team_pulse's DM user — with

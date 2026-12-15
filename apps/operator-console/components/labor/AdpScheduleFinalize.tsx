@@ -153,7 +153,7 @@ export type SuggestedWeek = {
 
 /**
  * The suggested weeks (Issue #337) go to ADP through the one "Changes to ADP" tray (Issue #434):
- * this card only adds their shifts to the tray, and sends one ClickUp message for the weeks picked.
+ * this card only adds their shifts to the tray, and sends one schedule message for the weeks picked.
  */
 export function AdpScheduleFinalize({
   weekStart,
@@ -172,7 +172,7 @@ export function AdpScheduleFinalize({
   /** Per upcoming week, the deletes that would clear its ADP shifts (published, drafts, open) from tomorrow on. */
   clearWeeks?: ClearWeek[];
   onClear?: (changes: ShiftChange[]) => void;
-  /** CONSOLE_ADP_SCHEDULE_WRITE: gates the ClickUp message (the tray gates Apply itself). */
+  /** CONSOLE_ADP_SCHEDULE_WRITE: gates the schedule message (the tray gates Apply itself). */
   enabled: boolean;
   /** Staffing meal rule — hour totals match the chart / weekly goal (paid, not wall-clock). */
   meal?: MealRule;
@@ -332,7 +332,7 @@ export function AdpScheduleFinalize({
           title={enabled ? "A draft for you, or a post to Shift Coverage" : "ADP schedule writes are off (CONSOLE_ADP_SCHEDULE_WRITE)"}
           onClick={() => setSheet("message")}
         >
-          {messaging ? (toChannel ? "Posting to Shift Coverage…" : "Sending ClickUp message…") : "Send ClickUp message"}
+          {messaging ? (toChannel ? "Posting to Shift Coverage…" : "Sending schedule message…") : "Send schedule message"}
         </Button>
         {onClear ? (
           <Button
@@ -474,8 +474,8 @@ export function AdpScheduleFinalize({
                 <SheetDescription>
                   One note for the weeks you pick: how many open shifts are left, and one line tagging each
                   person with no unavailability marked in a picked week. It re-reads open shifts from ADP (about
-                  3 min), then types the note in ClickUp so the @mentions are real. Your draft goes to
-                  #jarvis-drafts with a &quot;copy and post&quot; header; Shift Coverage starts at @everyone
+                  3 min), then posts the note with real @mentions. Your draft goes to
+                  the private drafts channel with a &quot;copy and post&quot; header; Shift Coverage starts at @everyone
                   and notifies the team. An Apply that adds or publishes shifts already sends you the draft.
                 </SheetDescription>
               </SheetHeader>
