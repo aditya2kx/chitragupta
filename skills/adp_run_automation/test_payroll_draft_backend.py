@@ -2150,6 +2150,32 @@ class TestPreviewTotals(unittest.TestCase):
         self.assertEqual(hours, 13.0)
         self.assertEqual(gross, 250.5)
 
+    def test_a_row_sum_missing_an_employee_is_unknown(self):
+        # Houston 2026-12-15: Preview page 2 (Villarreal, Wilkerson) never read.
+        hours, gross = combine_preview_totals(
+            {"A, B": {"hours": 10.5, "gross": 200.1}},
+            {},
+            expected=["A, B", "Wilkerson, Justine"],
+        )
+        self.assertIsNone(hours)
+        self.assertIsNone(gross)
+
+    def test_the_footer_still_wins_over_a_partial_read(self):
+        hours, gross = combine_preview_totals(
+            {"A, B": {"hours": 10.5, "gross": 200.1}},
+            {"hours": 453.5, "gross": 7437.8},
+            expected=["A, B", "Wilkerson, Justine"],
+        )
+        self.assertEqual((hours, gross), (453.5, 7437.8))
+
+    def test_every_expected_employee_read_sums(self):
+        hours, _ = combine_preview_totals(
+            {"Wilkerson, Justine": {"hours": 28.08, "gross": 393.12}},
+            {},
+            expected=["WILKERSON,  Justine"],
+        )
+        self.assertEqual(hours, 28.08)
+
 
 class TestHeadlessPreviewUrl(unittest.TestCase):
     def test_operator_url_prefers_live_page(self):

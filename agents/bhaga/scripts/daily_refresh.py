@@ -3065,6 +3065,18 @@ def _run_refresh(run_id: str) -> int:
         print(f"[adp-hire-dates] store={store} — Directory + profile hire dates → BQ")
         return pay_info_backend.main(["--store", store, "--hire-dates", "--headless"])
 
+    # Read-only ADP screen walk for one-time setup work: screenshots to GCS evidence.
+    explore_steps = os.environ.get("BHAGA_ADP_EXPLORE", "").strip()
+    if explore_steps:
+        _RUN_SUMMARY["side_job"] = "adp-explore"
+        from agents.bhaga.scripts import adp_explore  # noqa: PLC0415
+        store = os.environ.get("BHAGA_STORE") or args.store
+        print(f"[adp-explore] store={store}")
+        argv = ["--store", store, "--steps", explore_steps]
+        if os.environ.get("BHAGA_ADP_SETUP_WRITE") == "1":
+            argv.append("--allow-write")
+        return adp_explore.main(argv)
+
     # Console Labor "Save to ADP as drafts" / "Publish week" (Issue #337): ADP
     # Team Schedule writes only, each an operator-confirmed click.
     write_mode = os.environ.get("BHAGA_ADP_SCHEDULE_WRITE", "").strip()
