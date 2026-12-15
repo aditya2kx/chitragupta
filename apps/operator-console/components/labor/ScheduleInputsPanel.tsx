@@ -1002,7 +1002,7 @@ export function ScheduleInputsPanel({
                   ? `Each shift starts when someone is first needed and runs until the need ends; stretches longer than ${rules.staffing.maxShiftMin / 60}h split into equal shifts.`
                   : "Openers, mids and closers fit the usual ADP blocks (handover about 2 PM), trimmed to when someone is needed. Longest shift applies to Follow the need."}
                 {rules.staffing.handoverOverlapMin > 0
-                  ? ` When someone leaves as someone else arrives, the newcomer starts ${rules.staffing.handoverOverlapMin} min earlier so a late arrival never leaves the floor short.`
+                  ? ` When someone leaves as someone else arrives, the newcomer starts ${rules.staffing.handoverOverlapMin} min earlier so a late arrival never leaves the floor short; if they can't come earlier, the person leaving stays on instead.`
                   : ""}
               </p>
             </Section>
