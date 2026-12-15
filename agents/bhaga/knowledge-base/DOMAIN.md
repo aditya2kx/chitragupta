@@ -379,7 +379,7 @@ Frozen `model_labor_daily` dollars are not a presentation source (Issue #267).
   paid in full. Which shifts are remote comes from `solo_shift_remote_days`; anything unannotated
   counts as on the floor. Adding remote into a total would break `solo + team == total`.
 - **`eligible`** — base rate equals `solo_shift_eligible_base_rate_dollars` **and** the date is on or
-  after `solo_shift_effective_date`. Someone already above the eligible rate accrues solo hours with
+  on or after `solo_shift_effective_date` and before `solo_shift_end_date` (when set). Someone already above the eligible rate accrues solo hours with
   `premium_cents = 0`; they are not paid twice for the same policy.
 - **`premium_cents`** — integer cents (never a float column): `solo_minutes × (premium_rate −
   eligible_base_rate) ÷ 60`. This is an **additive** number: `total_labor_cost` and tip allocation are
@@ -391,7 +391,7 @@ Frozen `model_labor_daily` dollars are not a presentation source (Issue #267).
   never worked and miss the call-out coverage the policy exists for.
 - The tunables live in `bhaga.store_config`, not in code: `solo_shift_min_block_minutes`,
   `solo_shift_eligible_base_rate_dollars`, `solo_shift_premium_rate_dollars`,
-  `solo_shift_effective_date`, and `solo_shift_remote_days` (JSON list of
+  `solo_shift_effective_date`, `solo_shift_end_date` (optional; first date the premium stops), and `solo_shift_remote_days` (JSON list of
   `{"date", "employee"}`). Annotating a remote shift is a config edit, never a deploy.
 
 ---

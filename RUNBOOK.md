@@ -450,6 +450,7 @@ code deploy (user-preferences #29):
 | `solo_shift_eligible_base_rate_dollars` | Base rate that qualifies for the premium |
 | `solo_shift_premium_rate_dollars` | Rate paid for solo hours |
 | `solo_shift_effective_date` | First date the premium applies |
+| `solo_shift_end_date` | First date the premium **stops** (exclusive; blank = open-ended). Set ahead of time: `/prod-ops solo-premium-end 2027-01-04 [store=houston]` (both stores by default; `clear` removes it). The superseded value is kept in the row's `notes`. From that date solo hours still show but earn $0, `/payroll` drops the premium, and the draft's fold-back empties any leftover $16.25 line |
 | `solo_shift_remote_days` | JSON list of shifts worked away from the shop |
 
 #### Remote shifts are not floor coverage

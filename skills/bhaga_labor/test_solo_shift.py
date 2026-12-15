@@ -232,6 +232,20 @@ class TestSoloAttribution(unittest.TestCase):
         )
         self.assertTrue(rows["Solo, Sam"].eligible)
 
+    def test_end_date_switches_the_premium_off_exclusive(self):
+        ended = CONFIG._replace(end_date="2027-01-04")
+        shift = {"Solo, Sam": [(hm("09:00"), hm("17:00"))]}
+        for date, paid in (("2027-01-03", True), ("2027-01-04", False), ("2027-02-01", False)):
+            row = attribute_day(date, shift, {"Solo, Sam": ELIGIBLE}, ended)[0]
+            self.assertEqual(row.solo_minutes, 480)
+            self.assertEqual(row.eligible, paid, date)
+            self.assertEqual(row.premium_cents, 800 if paid else 0, date)
+
+    def test_blank_end_date_is_open_ended(self):
+        row = attribute_day("2030-01-01", {"Solo, Sam": [(hm("09:00"), hm("17:00"))]},
+                            {"Solo, Sam": ELIGIBLE}, CONFIG)[0]
+        self.assertTrue(row.eligible)
+
     def test_empty_day_returns_no_rows(self):
         self.assertEqual(attribute_day(DATE, {}, {}, CONFIG), [])
 

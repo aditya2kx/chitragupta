@@ -805,8 +805,19 @@ class TestLoadSoloConfig(unittest.TestCase):
                 "solo_shift_premium_rate_dollars",
                 "solo_shift_effective_date",
                 "solo_shift_remote_days",
+                "solo_shift_end_date",
             },
         )
+
+    def test_end_date_defaults_open_ended_and_reads_config(self):
+        m = _load_module()
+        with mock.patch("core.store_config.get_config", return_value=None):
+            self.assertEqual(m.load_solo_config("palmetto").end_date, "")
+        values = {"solo_shift_end_date": " 2027-01-04 "}
+        with mock.patch(
+            "core.store_config.get_config", side_effect=lambda s, k: values.get(k)
+        ):
+            self.assertEqual(m.load_solo_config("palmetto").end_date, "2027-01-04")
 
     def test_remote_days_reach_the_config(self):
         m = _load_module()

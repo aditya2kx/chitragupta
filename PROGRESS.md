@@ -1,3 +1,7 @@
+## 2026-12-15 — Solo-shift premium can be switched off ahead of time
+
+New `bhaga.store_config` key `solo_shift_end_date` (first date the premium stops, exclusive; blank = open-ended). `solo_shift.attribute_day` treats a day on or after it as not eligible, so the nightly materialize, `/payroll` and the draft all drop the premium from that date with no deploy. Set it with `/prod-ops solo-premium-end 2027-01-04 [store=houston]` (or `clear`); the previous value is kept in the row's notes. Days before the end date are untouched. Docs: `RUNBOOK.md` solo-shift table, `DOMAIN.md` §4.
+
 ## 2026-12-15 — Payroll drafts re-run when ADP Preview disagrees; unowed premium lines emptied
 
 The Nov 30 – Dec 13 drafts reached Preview for both stores but disagreed with `/payroll`, and nothing re-ran them because a run that reached Preview counted as current. Now a disagreeing Preview counts as a failed attempt and the hourly check re-runs it (3 tries). Austin (+9.14h / +$147.27) was stale $16.25 lines on Vu (5.82h) and Padron (3.32h), whose solo time a punch fix had taken to zero; the draft now empties those lines. Two ADP setup gaps are left for the operator: Houston's Enter-payroll grid has no NQCCTips Owed column (−$198.52, all tips), and Cruz has no $16.25 rate in her ADP profile (−$1.28).
