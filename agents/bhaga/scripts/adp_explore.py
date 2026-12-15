@@ -85,15 +85,20 @@ def refused(label: str) -> bool:
     return bool(FORBIDDEN.search(label or ""))
 
 
-def _click(page, label: str) -> bool:
-    for role in ("button", "link", "menuitem", "tab"):
-        loc = page.get_by_role(role, name=label, exact=True)
-        if loc.count():
-            loc.first.click(timeout=8_000)
+def _click_visible(loc) -> bool:
+    for el in loc.all():
+        if el.is_visible():
+            el.click(timeout=8_000)
             return True
-    loc = page.get_by_text(label, exact=True)
-    if loc.count():
-        loc.first.click(timeout=8_000)
+    return False
+
+
+def _click(page, label: str) -> bool:
+    """Visible matches only: ADP keeps a hidden copy of every menu label in the DOM."""
+    for role in ("button", "link", "menuitem", "tab"):
+        if _click_visible(page.get_by_role(role, name=label, exact=True)):
+            return True
+    if _click_visible(page.get_by_text(label, exact=True)):
         return True
     return bool(page.evaluate(
         """(label) => {
