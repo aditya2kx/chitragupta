@@ -132,14 +132,22 @@ def _shot(page, name: str, out: pathlib.Path, today: datetime.date, n: int) -> N
 
 
 def _cards_on_profile(page, employee: str, dashboard: str) -> list[tuple[float, bool]]:
-    pib._open_profile(page, employee, dashboard_url=dashboard)
-    return rate_cards(pib._read_payroll_info(page)["cards"])
+    """Payroll info sometimes renders blank; reopening from the Directory recovers it."""
+    for attempt in range(1, pib.PAYROLL_INFO_ATTEMPTS + 1):
+        pib._open_profile(page, employee, dashboard_url=dashboard)
+        raw = pib._read_payroll_info(page)["cards"]
+        cards = rate_cards(raw)
+        if cards:
+            return cards
+        print(f"[adp_setup] BREADCRUMB payroll_info_blank {employee!r} attempt={attempt} raw={raw}")
+    return []
 
 
 def add_rate(page, employee: str, rate: float, *, dashboard: str, shot) -> int:
     before = _cards_on_profile(page, employee, dashboard)
     print(f"[adp_setup] add_rate {employee!r} rate={rate} before={before}")
     if not before:
+        shot("add-rate-no-cards")
         print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_rate_cards")
         return 1
     if any(abs(r - rate) < 0.005 for r, _ in before):
