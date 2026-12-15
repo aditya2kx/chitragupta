@@ -417,30 +417,41 @@ function draftCore(
     return { kind, start, end, mustCover: t0 };
   };
 
-  const extendNeighbour = (g0: number, g1: number): boolean => {
-    const fits = out
-      .filter((o) => o.employee != null && (o.endMin === g0 || o.startMin === g1))
-      .flatMap((o) => {
-        const a = args.roster.find((r) => r.employee === o.employee);
-        if (!a) return [];
-        const s = Math.max(dayStart, snapDown(Math.min(o.startMin, g0)));
-        const e = Math.min(dayEnd, snapUp(Math.max(o.endMin, g1)));
-        const [fs, fe] = freeSegment(s, e, args.unavailable?.get(a.employee));
-        const added = paid(s, e) - paid(o.startMin, o.endMin);
-        const ok =
-          insideSpan(shiftSpans(a, dow), s, e) && fs === s && fe === e &&
-          e - s <= (a.maxShiftMin ?? maxLen) &&
-          weekOf(a) + added <= weekCap(a);
-        return ok ? [{ o, a, s, e, added }] : [];
-      })
-      .sort((x, y) => x.added - y.added || priority(x.a, y.a));
-    const f = fits[0];
-    if (!f) return false;
+  /** `o` stretched to [s, e) when they're free for it, inside their window, longest shift and weekly cap. */
+  const stretchFit = (o: DraftShift, s: number, e: number) => {
+    const a = args.roster.find((r) => r.employee === o.employee);
+    if (!a) return null;
+    const [fs, fe] = freeSegment(s, e, args.unavailable?.get(a.employee));
+    const added = paid(s, e) - paid(o.startMin, o.endMin);
+    const ok =
+      insideSpan(shiftSpans(a, dow), s, e) && fs === s && fe === e &&
+      e - s <= (a.maxShiftMin ?? maxLen) &&
+      weekOf(a) + added <= weekCap(a);
+    return ok ? { o, a, s, e, added } : null;
+  };
+  const stretch = (f: NonNullable<ReturnType<typeof stretchFit>>) => {
     args.weekHours.set(f.a.employee, weekOf(f.a) + f.added);
     args.mins.forEach((t, i) => {
       if ((t >= f.s && t < f.o.startMin) || (t >= f.o.endMin && t < f.e)) cover[i]! += 1;
     });
     Object.assign(f.o, { startMin: f.s, endMin: f.e, hours: paid(f.s, f.e) });
+  };
+
+  const extendNeighbour = (g0: number, g1: number): boolean => {
+    const fits = out
+      .filter((o) => o.employee != null && (o.endMin === g0 || o.startMin === g1))
+      .flatMap((o) => {
+        const f = stretchFit(
+          o,
+          Math.max(dayStart, snapDown(Math.min(o.startMin, g0))),
+          Math.min(dayEnd, snapUp(Math.max(o.endMin, g1))),
+        );
+        return f ? [f] : [];
+      })
+      .sort((x, y) => x.added - y.added || priority(x.a, y.a));
+    const f = fits[0];
+    if (!f) return false;
+    stretch(f);
     return true;
   };
 
@@ -674,6 +685,19 @@ function draftCore(
     args.mins.forEach((t, i) => {
       if (t >= s && t < e) cover[i]! += 1;
     });
+  }
+  // An arrival who can't come early (unavailable until the handover) still overlaps it: the person
+  // leaving stays on instead, at most one over the need.
+  if (overlap > 0 && opts.lookahead) {
+    for (const b of out) {
+      if (!b.employee) continue;
+      const a = out.find((o) => o.employee && o.employee !== b.employee && o.endMin === b.startMin);
+      if (!a) continue;
+      const e = Math.min(dayEnd, snapUp(b.startMin + overlap));
+      const room = args.mins.every((t, k) => t < b.startMin || t >= e || cover[k]! <= args.need[k]!);
+      const f = room && e > a.endMin ? stretchFit(a, a.startMin, e) : null;
+      if (f) stretch(f);
+    }
   }
   return out.sort((a, b) => a.startMin - b.startMin);
 }

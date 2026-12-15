@@ -450,6 +450,7 @@ code deploy (user-preferences #29):
 | `solo_shift_eligible_base_rate_dollars` | Base rate that qualifies for the premium |
 | `solo_shift_premium_rate_dollars` | Rate paid for solo hours |
 | `solo_shift_effective_date` | First date the premium applies |
+| `solo_shift_end_date` | First date the premium **stops** (exclusive; blank = open-ended). Set ahead of time: `/prod-ops solo-premium-end 2027-01-04 [store=houston]` (both stores by default; `clear` removes it). The superseded value is kept in the row's `notes`. From that date solo hours still show but earn $0, `/payroll` drops the premium, and the draft's fold-back empties any leftover $16.25 line |
 | `solo_shift_remote_days` | JSON list of shifts worked away from the shop |
 
 #### Remote shifts are not floor coverage
@@ -2120,11 +2121,18 @@ Every change made from Coverage waits in one sticky **Changes to ADP** tray (loc
   suggestions too), so 3–4 weeks go out in one Apply (which sends the operator's ClickUp draft by
   itself). Its **Send ClickUp message** is the only other action — re-send the draft or post to the team. (Issue #434 retired the card's Save-as-drafts and
   Publish-week buttons.)
-- **Clear weeks** (same card): pick weeks → stages a delete for every shift ADP has in them from tomorrow
+- **Update weeks** (same card), **Re-plan** (default): drafts every upcoming week as if ADP had no shifts
+  from tomorrow on, under the current rules, and stages only the difference for the picked weeks —
+  matching shifts stay; a person's shift is retimed (`shift-edit`), an open shift assigned (`open-assign`),
+  same-hours shifts change hands (`shift-reassign`) or turn open (`shift-to-open`), open shifts retimed
+  (`open-edit`); the rest is deleted / added (`replanChanges`). The sheet shows changes, hours ± and how
+  many published shifts move. One Apply. Use it after a rules change (e.g. handover overlap) or corrected
+  unavailability. Training progress and first-month caps count only what's worked, so a re-planned week
+  re-drafts its training shifts.
+- **Update weeks › Clear everything** (the former Clear weeks): pick weeks → stages a delete for every shift ADP has in them from tomorrow
   on — published (`shift-delete`; the sheet counts them, since staff see them leave their schedule), drafts
   and open shifts (`open-delete`). PTO is never included. After Apply, those hours come back as
-  suggestions, so a re-plan (e.g. after correcting someone's unavailability or shift windows) is: Clear
-  weeks → Apply → Review & add → Apply. One Apply takes at most 160 changes. Agents run the same clear
+  suggestions (Review & add). One Apply takes at most 160 changes. Agents run the same clear
   with `/prod-ops clear-weeks <from> <through> [limit=N] [dry-run]` (`clear_adp_weeks.py`: same rows, one
   batch, starts the Apply job, refuses while another schedule write runs; `limit=1` = one-shift canary;
   counts only in the log).
@@ -2233,7 +2241,12 @@ line per active hourly person (`unavailability_reminder.unmarked_mentions`, pend
 unavailability) naming the picked weeks they left empty. **Send me a draft** types it, with a
 "copy and post" header, into the operator's private `#jarvis-drafts` channel (the reminder's
 `DRAFTS_CHANNEL_ID`); **Post to Shift Coverage** (`BHAGA_SCHEDULE_MESSAGE_TO=channel`) types
-`team_post` only — from `@everyone`, no header — into `clickup.shift_coverage_channel`. Both go
+`team_post` only — from `@everyone`, no header — into `clickup.shift_coverage_channel`. A store whose
+profile has a `slack` block (Houston; Austin since 2026-12-15, whose crew chat moved to Slack) posts both
+through the Palmetto Slack bot instead: the team note to `slack.shift_coverage_channel`, the draft to
+`slack.drafts_channel`, `<@id>` tags from the Slack roster; a Slack failure logs
+`BREADCRUMB adp_publish_dm … error=…` and the console shows the send as failed (the bot must be a member of a
+private channel, else `channel_not_found`). Otherwise both go
 through the ClickUp web app (`skills/clickup_browser`, the reminder's stored session) so `@everyone`
 and people are real mentions (the API stores them as text, Issue #435); if the browser fails the API
 sends the same text — the draft as a DM to team_pulse's DM user — with

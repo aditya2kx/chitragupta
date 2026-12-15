@@ -30,6 +30,8 @@ operator's only gate is PR approval. `tier()` labels each op in the reply:
                                                       # delete every ADP shift (published, draft, open) in the
                                                       # dates: queue one Apply batch + start the ADP job;
                                                       # limit=N = first N assigned only (canary); dry-run is safe
+    /prod-ops solo-premium-end 2027-01-04 [store=houston]  # solo-shift premium stops on that date (exclusive),
+                                                      # both stores unless store= ; `clear` = open-ended
     /prod-ops run-job-pr bhaga-daily-refresh [KEY=v …] # PR comments only: build the PR head's image,
                                                       # copy the job as <job>-pr<N> on it, run once, delete the copy.
                                                       # Cloud Agent comments post as cursor[bot]; the guard accepts that login.
@@ -114,7 +116,7 @@ def parse_comment(body: str) -> dict:
         raise RequestError("comment must start with /prod-ops")
     argv = shlex.split(first)[1:]
     if not argv:
-        raise RequestError("missing operation: whoami | console-env | run-job | apply-migrations | experienced-staff | training-trainer | shift-windows | clear-weeks")
+        raise RequestError("missing operation: whoami | console-env | run-job | apply-migrations | experienced-staff | training-trainer | shift-windows | clear-weeks | solo-premium-end")
     op, rest = argv[0], argv[1:]
     if op in ("whoami", "apply-migrations"):
         if rest:
@@ -161,6 +163,13 @@ def parse_comment(body: str) -> dict:
                 or (days and not _DAYS.match(days[0][5:]))):
             raise RequestError("shift-windows <FirstName> HH:MM-HH:MM … (1–4 windows) [days=Mon,Tue,…]")
         return {"op": op, "name": rest[0], "windows": windows, "days": days[0][5:] if days else None}
+    if op == "solo-premium-end":
+        stores = [t[6:] for t in rest[1:] if t.startswith("store=")]
+        if (not rest or not (rest[0] == "clear" or (_DATE.match(rest[0]) and _is_date(rest[0])))
+                or len(stores) > 1 or len(rest) - 1 != len(stores)
+                or (stores and stores[0] not in ("palmetto", "houston"))):
+            raise RequestError("solo-premium-end <YYYY-MM-DD|clear> [store=palmetto|houston]")
+        return {"op": op, "value": rest[0], "store": stores[0] if stores else None}
     if op == "clear-weeks":
         dates, opts = rest[:2], rest[2:]
         limit = [t[6:] for t in opts if t.startswith("limit=")]
@@ -335,6 +344,11 @@ def commands(req: dict, pr: str | None = None) -> list[list[str]]:
         days = ["--days", req["days"]] if req["days"] else []
         return [[sys.executable, "-m", "agents.bhaga.scripts.set_shift_windows", "--by", by, *days,
                  req["name"], *req["windows"]]]
+    if op == "solo-premium-end":
+        by = f"prod-ops PR #{pr}" if pr else "prod-ops"
+        store = ["--store", req["store"]] if req["store"] else []
+        return [[sys.executable, "-m", "agents.bhaga.scripts.set_solo_premium_end", "--by", by, *store,
+                 req["value"]]]
     if op == "clear-weeks":
         by = f"prod-ops PR #{pr}" if pr else "prod-ops"
         extra = (["--limit", str(req["limit"])] if req["limit"] else []) + (["--dry-run"] if req["dry_run"] else [])

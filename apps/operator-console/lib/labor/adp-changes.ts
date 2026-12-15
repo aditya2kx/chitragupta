@@ -526,6 +526,71 @@ export function clearChanges(
     .sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 }
 
+/**
+ * What ADP needs so its shifts from tomorrow on become `planned` (the week re-planned under the
+ * current rules), touching as little as possible: shifts that already match stay, and so does
+ * whoever ADP has at hours the plan gives someone else, while `canKeep` them (who works which
+ * shift is not what a re-plan changes); then, per day, a person's own shift is retimed, an open
+ * shift is assigned, a shift at the same hours changes hands or turns open, an open shift is
+ * retimed; whatever is left is deleted or added. Staged changes to the same shift are left out.
+ */
+export function replanChanges(
+  planned: readonly ({ date: string; employee: string | null } & Times)[],
+  assigned: readonly WeekShift[],
+  open: readonly ({ slot: string; date: string } & Times)[],
+  todayIso: string,
+  staged: readonly AdpChange[] = [],
+  canKeep: (s: WeekShift) => boolean = () => true,
+): ShiftChange[] {
+  const out: ShiftChange[] = [];
+  const dates = new Set([...planned, ...assigned, ...open].map((s) => s.date).filter((d) => d > todayIso));
+  for (const date of dates) {
+    let want = planned.filter((s) => s.date === date).map((s) => ({ ...s }));
+    let have = assigned.filter((s) => s.date === date);
+    let slots = open.filter((s) => s.date === date);
+    const same = (a: Times, b: Times) => a.startMin === b.startMin && a.endMin === b.endMin;
+    const pair = <A, B>(as: A[], bs: B[], match: (a: A, b: B) => boolean, emit: (a: A, b: B) => void) => {
+      const left = [...bs];
+      const rest = as.filter((a) => {
+        const i = left.findIndex((b) => match(a, b));
+        if (i < 0) return true;
+        emit(a, left[i]!);
+        left.splice(i, 1);
+        return false;
+      });
+      return [rest, left] as const;
+    };
+    [want, have] = pair(want, have, (w, h) => w.employee === h.employee && same(w, h), () => {});
+    [want, slots] = pair(want, slots, (w, o) => w.employee == null && same(w, o), () => {});
+    // ADP's person keeps these hours; the plan's other shift for them goes to whoever the plan had here.
+    [want, have] = pair(want, have, (w, h) => w.employee != null && same(w, h) && canKeep(h), (w, h) => {
+      for (const x of want) if (x !== w && x.employee === h.employee) x.employee = w.employee;
+    });
+    [want, have] = pair(want, have, (w, h) => w.employee === h.employee, (w, h) =>
+      out.push({ kind: "shift-edit", date, employee: h.employee, startMin: h.startMin, endMin: h.endMin, to: { startMin: w.startMin, endMin: w.endMin } }),
+    );
+    [want, slots] = pair(want, slots, (w, o) => w.employee != null && same(w, o), (w, o) =>
+      out.push({ kind: "open-assign", slot: o.slot, date, employee: w.employee!, startMin: o.startMin, endMin: o.endMin }),
+    );
+    [want, have] = pair(want, have, (w, h) => same(w, h), (w, h) =>
+      out.push(
+        w.employee
+          ? { kind: "shift-reassign", date, employee: h.employee, toEmployee: w.employee, startMin: h.startMin, endMin: h.endMin }
+          : { kind: "shift-to-open", date, employee: h.employee, startMin: h.startMin, endMin: h.endMin },
+      ),
+    );
+    [want, slots] = pair(want, slots, (w) => w.employee == null, (w, o) =>
+      out.push({ kind: "open-edit", slot: o.slot, date, startMin: o.startMin, endMin: o.endMin, to: { startMin: w.startMin, endMin: w.endMin } }),
+    );
+    out.push(...clearChanges(have, slots, todayIso));
+    out.push(...suggestedChanges(want, [], todayIso));
+  }
+  const busy = new Set(staged.flatMap((a) => (a.area === "shift" ? [shiftKey(a.c)] : [])));
+  return out
+    .filter((c) => !busy.has(shiftKey(c)))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
+}
+
 /** "HH:MM" ↔ minutes for the drawers' time inputs. */
 export const toMin = (hhmm: string) => (/^\d{2}:\d{2}/.test(hhmm) ? Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5)) : NaN);
 export const toHhmm = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;

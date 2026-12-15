@@ -42,6 +42,9 @@ class SoloConfig(NamedTuple):
     # unannotated shift is treated as on the floor, which is the safe reading of
     # silence for occupancy but does under-pay when an annotation is missed.
     remote_days: frozenset[tuple[str, str]] = frozenset()
+    # ISO; the first date the premium stops (exclusive). Empty = open-ended. Lets
+    # the operator switch the policy off ahead of time from a config edit.
+    end_date: str = ""
 
     @property
     def premium_delta_cents(self) -> int:
@@ -208,7 +211,9 @@ def attribute_day(
     # coworker's solo block nor collect one of their own.
     remote = {emp for emp in merged if config.is_remote(date, emp)}
     runs = solo_blocks({emp: ivs for emp, ivs in merged.items() if emp not in remote})
-    in_effect = date >= config.effective_date
+    in_effect = date >= config.effective_date and (
+        not config.end_date or date < config.end_date
+    )
 
     out: list[SoloDay] = []
     for employee in sorted(merged):

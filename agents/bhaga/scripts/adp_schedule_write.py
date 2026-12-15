@@ -1152,16 +1152,27 @@ def open_shifts_between(lo: dt.date, hi: dt.date) -> tuple[list[dict], str | Non
     return out, f"{when:%b} {when.day} {_clock(when.hour * 60 + when.minute)} CT"
 
 
+def _slack_note_target(slack: dict, to: str) -> str:
+    """Slack channel for the note: Shift Coverage for the team, the operator's drafts channel (else a DM) for the draft."""
+    from skills.slack_chat import open_dm
+
+    if to == "channel":
+        return str(slack["shift_coverage_channel"]["id"])
+    drafts = slack.get("drafts_channel")
+    return str(drafts["id"]) if drafts else open_dm(str(slack["operator_user_id"]))
+
+
 def notify_published(store: str, weeks: list[dt.date], *, fresh: bool = True, to: str = "dm") -> bool:
     """Send one schedule note covering ``weeks``. ``dm`` (the operator's draft) or ``channel`` (Shift Coverage).
 
-    Both are typed through the ClickUp web app so @everyone and people are real
-    mentions (the API stores them as text); a browser failure falls back to the API.
-    The draft goes to the operator's private drafts channel, like the unavailability
-    reminder. A channel post is the team note only, and only after a fresh ADP read —
-    a stale list of open shifts is never posted to the team.
+    A store with a profile ``slack`` block (crew chat on Slack) posts through the Slack
+    bot; otherwise the note is typed through the ClickUp web app so @everyone and people
+    are real mentions (the API stores them as text), and a browser failure falls back to
+    the API. The draft goes to the operator's private drafts channel, like the
+    unavailability reminder. A channel post is the team note only, and only after a
+    fresh ADP read — a stale list of open shifts is never posted to the team.
     """
-    from agents.bhaga.scripts.team_pulse import DEFAULT_DM_USER_ID, DEFAULT_WORKSPACE_ID
+    from agents.bhaga.scripts import team_pulse as tp
     from agents.bhaga.scripts.unavailability_reminder import DRAFTS_CHANNEL_ID, browser_send, unmarked_mentions
     from skills.clickup_chat import ensure_dm_channel, post_message
 
@@ -1173,14 +1184,18 @@ def notify_published(store: str, weeks: list[dt.date], *, fresh: bool = True, to
             " error=stale ADP read; not posted to the team"
         )
         return False
+    slack = tp.slack_profile(store)
     try:
         open_shifts, as_of = open_shifts_between(*open_shift_window(weeks[-1], _today_ct()))
-        if to == "channel":
+        if slack:
+            team_id = str(slack["team_id"])
+            channel_id = _slack_note_target(slack, to)
+        elif to == "channel":
             team_id, channel_id = shift_coverage_target(store)
         else:
-            team_id, channel_id = DEFAULT_WORKSPACE_ID, DRAFTS_CHANNEL_ID
+            team_id, channel_id = tp.DEFAULT_WORKSPACE_ID, DRAFTS_CHANNEL_ID
         try:
-            unmarked = unmarked_mentions(store, weeks, team_id)
+            unmarked = unmarked_mentions(store, weeks, team_id, slack=bool(slack))
         except Exception as exc:  # noqa: BLE001 — the note still goes out, untagged
             unmarked = []
             print(f"BREADCRUMB adp_publish_tags store={store} weeks={label} error={type(exc).__name__}: {exc}"[:500])
@@ -1188,20 +1203,26 @@ def notify_published(store: str, weeks: list[dt.date], *, fresh: bool = True, to
             content = team_post(weeks, open_shifts, unmarked)
         else:
             content = publish_message(weeks, open_shifts, unmarked, stale_as_of=None if fresh else (as_of or "unknown"))
-        try:
-            browser_send(store, channel_id, content, team_id)
-        except Exception as exc:  # noqa: BLE001 — still send, mentions as plain text
-            print(f"BREADCRUMB adp_publish_browser store={store} weeks={label} to={to}"
-                  f" error={type(exc).__name__}: {exc} — sent by the API instead"[:500])
-            if to != "channel":
-                channel_id = str(ensure_dm_channel([DEFAULT_DM_USER_ID], team_id=team_id)["id"])
-            post_message(channel_id, content, team_id=team_id)
+        if slack:
+            from skills.slack_chat import post_message as slack_post
+
+            slack_post(channel_id, content)
+        else:
+            try:
+                browser_send(store, channel_id, content, team_id)
+            except Exception as exc:  # noqa: BLE001 — still send, mentions as plain text
+                print(f"BREADCRUMB adp_publish_browser store={store} weeks={label} to={to}"
+                      f" error={type(exc).__name__}: {exc} — sent by the API instead"[:500])
+                if to != "channel":
+                    channel_id = str(ensure_dm_channel([tp.DEFAULT_DM_USER_ID], team_id=team_id)["id"])
+                post_message(channel_id, content, team_id=team_id)
     except Exception as exc:  # noqa: BLE001
         print(f"BREADCRUMB adp_publish_dm store={store} weeks={label} to={to} error={type(exc).__name__}: {exc}"[:500])
         return False
     where = "Shift Coverage" if to == "channel" else "draft"
     print(f"[schedule_write] publish {where} sent weeks={label} open_shifts={len(open_shifts)}"
-          f" untagged_unavailability={len(unmarked)} fresh={fresh}")
+          f" untagged_unavailability={len(unmarked)} fresh={fresh} chat={'slack' if slack else 'clickup'}"
+          f" channel={channel_id}")
     return True
 
 

@@ -221,6 +221,23 @@ describe("draftDay", () => {
     expect(run(60)).toEqual([[390, 840], [780, 1230]]);
   });
 
+  it("keeps the leaver on for the overlap when the arrival is unavailable until the handover", () => {
+    // Jan 4 Austin: Late is unavailable until 14:10, so can't start before 14:30 → Early stays to 15:00.
+    const need = mins.map((t) => (t >= 510 && t < 1170 ? 1 : 0));
+    const roster: Availability[] = [
+      { employee: "Early", maxWeekHours: 20, windows: all([360, 1260]) },
+      { employee: "Late", maxWeekHours: 20, windows: all([360, 1260]) },
+    ];
+    const run = (handoverOverlapMin: number) =>
+      draftDay({
+        iso: "2027-01-04", mins, onFloor: zeros, need, roster, weekHours: new Map(), busy: new Set(),
+        minShiftMin: 240, maxShiftMin: 540, handoverOverlapMin, shiftTimes: "need", daysLeft: () => 5,
+        unavailable: new Map([["Late", [{ fromMin: 0, toMin: 850, status: "approved" as const }]]]),
+      }).map((s) => [s.employee, s.startMin, s.endMin]);
+    expect(run(30)).toEqual([["Early", 510, 900], ["Late", 870, 1170]]);
+    expect(run(0)).toEqual([["Early", 510, 870], ["Late", 870, 1170]]);
+  });
+
   it("extends a shift that would end as an existing shift starts", () => {
     // ADP already has someone 14:00–20:30; the drafted opener stays until 15:00.
     const need = mins.map((t) => (t < 390 || t >= 1230 ? 0 : 1));
