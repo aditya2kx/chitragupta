@@ -2397,7 +2397,13 @@ export function LaborCoveragePanel({
     const replanned = buildDrafts(rules, true);
     if (!replanned) return [];
     const meal: MealRule = { afterMin: rules.staffing.mealAfterMin, unpaidMin: rules.staffing.unpaidMealMin };
+    const unavail = [...unavailability, ...ruleUnavailability(rules.staffRules)];
     return suggestedWeeks.map(({ weekStart }) => {
+      const staff = new Set(replanned.weeks.get(weekStart)?.roster.map((a) => a.employee) ?? []);
+      // Still on staff and free then: who ADP has at those hours stays, whoever the plan picked.
+      const canKeep = (d: { date: string; employee: string } & { startMin: number; endMin: number }) =>
+        staff.has(d.employee) &&
+        !(blocksOn(unavail, d.date).get(d.employee) ?? []).some((x) => x.fromMin < d.endMin && x.toMin > d.startMin);
       const weekEnd = shiftCalendarDate(weekStart, "day", 6);
       const planned = [...(replanned.weeks.get(weekStart)?.byDay.values() ?? [])]
         .flat()
@@ -2407,7 +2413,7 @@ export function LaborCoveragePanel({
       const open = strip
         .filter((iso) => iso >= weekStart && iso <= weekEnd && iso > todayIso)
         .flatMap((iso) => openSlotsOn(iso, lanesFor(iso)).map(({ seg, slot }) => ({ slot, date: iso, startMin: seg.startMin, endMin: seg.endMin })));
-      const changes = replanChanges(planned, all, open, todayIso, trayChanges);
+      const changes = replanChanges(planned, all, open, todayIso, trayChanges, canKeep);
       const published = new Set(all.filter((d) => !d.draft).map((d) => `${d.employee}|${d.date}|${d.startMin}-${d.endMin}`));
       const before = [...all, ...open].reduce((a, d) => a + paidHours(d.startMin, d.endMin, meal), 0);
       return {
@@ -2417,7 +2423,7 @@ export function LaborCoveragePanel({
         hoursDelta: planned.reduce((a, s) => a + s.hours, 0) - before,
       };
     });
-  }, [buildDrafts, rules, suggestedWeeks, upcoming, todayIso, strip, lanesFor, trayChanges]);
+  }, [buildDrafts, rules, unavailability, suggestedWeeks, upcoming, todayIso, strip, lanesFor, trayChanges]);
   const stageUpdates = useCallback((changes: ShiftChange[]) => changes.forEach(stageShift), [stageShift]);
 
   const cutChanges = useMemo(() => cutsToChanges(weekDraft?.capped?.cuts ?? []), [weekDraft]);

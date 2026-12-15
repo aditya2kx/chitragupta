@@ -330,6 +330,26 @@ describe("replanChanges (Update weeks)", () => {
     ]);
   });
 
+  it("keeps who ADP has when the plan only swaps people, retiming the one left over", () => {
+    // Jan 21: plan swaps Garcia's and Vu's shifts → no change. Asymmetric: Lee keeps 8:30–3, Kim gets the
+    // plan's late shift for Lee (3–7:30) instead of a second shift for Lee → Kim's 4 PM start moves to 3.
+    const assigned = [
+      { date: D, employee: "Garcia, J", ...t(510, 900) },
+      { date: D, employee: "Vu, P", ...t(870, 1170) },
+      { date: "2027-01-05", employee: "Lee, A", ...t(510, 900) },
+      { date: "2027-01-05", employee: "Kim, D", ...t(960, 1170) },
+    ];
+    const planned = [
+      { date: D, employee: "Vu, P", ...t(510, 900) },
+      { date: D, employee: "Garcia, J", ...t(870, 1170) },
+      { date: "2027-01-05", employee: "Kim, D", ...t(510, 900) },
+      { date: "2027-01-05", employee: "Lee, A", ...t(900, 1170) },
+    ];
+    expect(replanChanges(planned, assigned, [], TODAY)).toEqual([
+      { kind: "shift-edit", date: "2027-01-05", employee: "Kim, D", ...t(960, 1170), to: t(900, 1170) },
+    ]);
+  });
+
   it("prefers assign, swap, unassign and open retime over delete + add", () => {
     const assigned = [
       { date: D, employee: "Kim, D", ...t(420, 780) },
@@ -345,7 +365,8 @@ describe("replanChanges (Update weeks)", () => {
       { date: D, employee: "Vu, P", ...t(600, 900) },
       { date: D, employee: null, ...t(960, 1170) },
     ];
-    expect(replanChanges(planned, assigned, open, TODAY)).toEqual([
+    const kimLeft = (s: { employee: string }) => s.employee !== "Kim, D";
+    expect(replanChanges(planned, assigned, open, TODAY, [], kimLeft)).toEqual([
       { kind: "shift-reassign", date: D, employee: "Kim, D", toEmployee: "Roe, S", ...t(420, 780) },
       { kind: "open-assign", slot: `${D}|adp|600|900`, date: D, employee: "Vu, P", ...t(600, 900) },
       { kind: "shift-to-open", date: D, employee: "Lee, A", ...t(780, 1170) },

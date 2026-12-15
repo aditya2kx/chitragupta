@@ -528,10 +528,11 @@ export function clearChanges(
 
 /**
  * What ADP needs so its shifts from tomorrow on become `planned` (the week re-planned under the
- * current rules), touching as little as possible: shifts that already match stay; then, per day, a
- * person's own shift is retimed, an open shift is assigned, a shift at the same hours changes hands
- * or turns open, an open shift is retimed; whatever is left is deleted or added. Staged changes to
- * the same shift are left out.
+ * current rules), touching as little as possible: shifts that already match stay, and so does
+ * whoever ADP has at hours the plan gives someone else, while `canKeep` them (who works which
+ * shift is not what a re-plan changes); then, per day, a person's own shift is retimed, an open
+ * shift is assigned, a shift at the same hours changes hands or turns open, an open shift is
+ * retimed; whatever is left is deleted or added. Staged changes to the same shift are left out.
  */
 export function replanChanges(
   planned: readonly ({ date: string; employee: string | null } & Times)[],
@@ -539,11 +540,12 @@ export function replanChanges(
   open: readonly ({ slot: string; date: string } & Times)[],
   todayIso: string,
   staged: readonly AdpChange[] = [],
+  canKeep: (s: WeekShift) => boolean = () => true,
 ): ShiftChange[] {
   const out: ShiftChange[] = [];
   const dates = new Set([...planned, ...assigned, ...open].map((s) => s.date).filter((d) => d > todayIso));
   for (const date of dates) {
-    let want = planned.filter((s) => s.date === date);
+    let want = planned.filter((s) => s.date === date).map((s) => ({ ...s }));
     let have = assigned.filter((s) => s.date === date);
     let slots = open.filter((s) => s.date === date);
     const same = (a: Times, b: Times) => a.startMin === b.startMin && a.endMin === b.endMin;
@@ -560,6 +562,10 @@ export function replanChanges(
     };
     [want, have] = pair(want, have, (w, h) => w.employee === h.employee && same(w, h), () => {});
     [want, slots] = pair(want, slots, (w, o) => w.employee == null && same(w, o), () => {});
+    // ADP's person keeps these hours; the plan's other shift for them goes to whoever the plan had here.
+    [want, have] = pair(want, have, (w, h) => w.employee != null && same(w, h) && canKeep(h), (w, h) => {
+      for (const x of want) if (x !== w && x.employee === h.employee) x.employee = w.employee;
+    });
     [want, have] = pair(want, have, (w, h) => w.employee === h.employee, (w, h) =>
       out.push({ kind: "shift-edit", date, employee: h.employee, startMin: h.startMin, endMin: h.endMin, to: { startMin: w.startMin, endMin: w.endMin } }),
     );
