@@ -16,7 +16,10 @@ from skills.adp_run_automation.payroll_draft_backend import (
     _click_preview_only,
     _fill_money_lines,
     _import_with_cancel_retry,
+    _fold_back_unowed_rate2,
     classify_rate2_state,
+    classify_unowed_rate2,
+    preview_matches,
     draft_packet_totals,
     expected_gross_dollars,
     extra_rate_line_hours,
@@ -290,6 +293,24 @@ class TestGuardrails(unittest.TestCase):
         ok = record.call_args_list[-1].kwargs
         self.assertEqual((ok["fail_count"], ok["attempt_hours"]), (0, 12.5))
 
+    def test_a_preview_that_disagrees_counts_as_a_failed_attempt(self):
+        """2026-12-14 Houston: Preview loaded, tips never keyed, ADP $198.52 short.
+
+        Stored with fail_count 0 it read as current and nothing re-ran it.
+        """
+        _out, _p, record = self._live_run(
+            {"preview_hours": 12.5, "preview_gross": 190.63, "screenshots": []}, attempt=2,
+        )
+        ok = record.call_args_list[-1].kwargs
+        self.assertEqual((ok["status"], ok["fail_count"]), ("ok", 2))
+        self.assertEqual(ok["preview_gross"], 190.63)
+
+    def test_a_preview_within_tolerance_still_resets(self):
+        _out, _p, record = self._live_run(
+            {"preview_hours": 12.9, "preview_gross": 206.4, "screenshots": []}, attempt=2,
+        )
+        self.assertEqual(record.call_args_list[-1].kwargs["fail_count"], 0)
+
     def test_exception_records_the_attempt_and_raises(self):
         B = "skills.adp_run_automation.payroll_draft_backend"
         with (
@@ -316,6 +337,25 @@ class TestGuardrails(unittest.TestCase):
             [c.kwargs["status"] for c in record.call_args_list],
             ["running", "no_draft"],
         )
+
+
+class TestPreviewMatches(unittest.TestCase):
+    """Same bars as /payroll's "ADP matches /payroll" (previewDiff.ts)."""
+
+    def test_the_live_austin_reading_does_not_match(self):
+        self.assertFalse(preview_matches(323.5, 5669.57, 332.64, 5816.84))
+
+    def test_pay_alone_off_does_not_match(self):
+        self.assertFalse(preview_matches(453.5, 7636.32, 453.5, 7437.8))
+
+    def test_within_half_an_hour_and_a_dollar_matches(self):
+        self.assertTrue(preview_matches(100.0, 1500.0, 100.5, 1499.0))
+        self.assertFalse(preview_matches(100.0, 1500.0, 100.51, 1500.0))
+        self.assertFalse(preview_matches(100.0, 1500.0, 100.0, 1501.01))
+
+    def test_an_unknown_reading_is_not_a_mismatch(self):
+        self.assertTrue(preview_matches(100.0, 1500.0, None, None))
+        self.assertTrue(preview_matches(None, None, 100.0, 1500.0))
 
 
 class TestRunDraftUntilPreview(unittest.TestCase):
@@ -2307,3 +2347,133 @@ class TestTheGuardrailAlertDescribesTheFinalState(unittest.TestCase):
             )
         self.assertEqual(len(sent), 1)
         self.assertIn("Huynh", sent[0])
+
+
+class TestUnowedPremiumLineIsFoldedBack(unittest.TestCase):
+    """2026-12-14 Austin: Vu (5.82h) and Padron (3.32h) lost their solo time to a
+    punch fix, Import reset their base rows and left the old $16.25 lines on top,
+    and the split repair never visited them because they were owed nothing.
+    ADP read 332.64h against /payroll's 323.50h.
+    """
+
+    MOD = "skills.adp_run_automation.payroll_draft_backend"
+    VU = "Vu, Phong"
+
+    def _vu_lines(self, base=26.17, on_line=5.82):
+        return [
+            grid_row(self.VU, row_index="10", rate=15.25, reg=base),
+            grid_row(self.VU, row_index="11", rate=16.25, reg=on_line),
+        ]
+
+    def test_the_live_vu_shape_is_unsplit(self):
+        plan = classify_unowed_rate2(
+            self._vu_lines(), want_total=26.17, premium_rate=16.25
+        )
+        self.assertEqual(plan.verdict, "unsplit")
+        self.assertEqual((plan.base_index, plan.reuse_index), ("10", "11"))
+        self.assertEqual(plan.base_hours, 26.17)
+
+    def test_a_split_that_still_sums_right_is_unsplit_too(self):
+        plan = classify_unowed_rate2(
+            self._vu_lines(base=20.35), want_total=26.17, premium_rate=16.25
+        )
+        self.assertEqual(plan.verdict, "unsplit")
+
+    def test_one_funded_row_is_clean(self):
+        lines = [grid_row(self.VU, row_index="10", rate=15.25, reg=26.17),
+                 grid_row(self.VU, row_index="11", rate=16.25)]
+        self.assertEqual(
+            classify_unowed_rate2(lines, want_total=26.17, premium_rate=16.25).verdict,
+            "clean",
+        )
+
+    def test_a_second_line_not_at_the_premium_is_left_alone(self):
+        lines = [grid_row(self.VU, row_index="10", rate=15.25, reg=26.17),
+                 grid_row(self.VU, row_index="11", rate=18.0, reg=5.82)]
+        self.assertEqual(
+            classify_unowed_rate2(lines, want_total=26.17, premium_rate=16.25).verdict,
+            "suspect",
+        )
+
+    def test_hours_that_explain_nothing_are_left_alone(self):
+        plan = classify_unowed_rate2(
+            self._vu_lines(base=24.0), want_total=26.17, premium_rate=16.25
+        )
+        self.assertEqual(plan.verdict, "suspect")
+
+    def _fold(self, packet, on_rate2_line, lines, after, skip=None):
+        calls: list[tuple] = []
+
+        def _fill(page, *, employee, amount, row_index, attempts=3):
+            calls.append(("fill", row_index, amount))
+            return True
+
+        grid = {self.VU: {"rows": lines}}
+        patches = {
+            "_paginate_timecard_detail": lambda _p: calls.append(("read",)) or grid,
+            "_grid_goto_page": lambda p, n: True,
+            "_dismiss_adp_error_dialog": lambda _p: False,
+            "_fill_checked": _fill,
+            "_employee_rows_all_pages": lambda p, employee: list(after),
+        }
+        page = type("_P", (), {"wait_for_timeout": lambda self, ms: None})()
+        with patch.multiple(self.MOD, **patches):
+            out = _fold_back_unowed_rate2(
+                page, packet, premium_rate=16.25,
+                on_rate2_line=on_rate2_line, skip=skip,
+            )
+        return out, calls
+
+    def test_the_premium_line_is_emptied_and_the_base_left_as_is(self):
+        row = _packet_row(employee=self.VU, regular_hours=26.17, solo_premium_hours=0)
+        after = [grid_row(self.VU, row_index="10", rate=15.25, reg=26.17)]
+        out, calls = self._fold([row], {self.VU: 5.82}, self._vu_lines(), after)
+        self.assertEqual(out, {"folded": [self.VU], "failed": []})
+        self.assertEqual([c for c in calls if c[0] == "fill"], [("fill", "11", 0.0)])
+
+    def test_the_premium_is_emptied_before_the_base_is_raised(self):
+        """Never overstated mid-way: a stall leaves the draft short, not long."""
+        row = _packet_row(employee=self.VU, regular_hours=26.17, solo_premium_hours=0)
+        after = [grid_row(self.VU, row_index="10", rate=15.25, reg=26.17)]
+        _out, calls = self._fold(
+            [row], {self.VU: 5.82}, self._vu_lines(base=20.35), after
+        )
+        self.assertEqual(
+            [c for c in calls if c[0] == "fill"],
+            [("fill", "11", 0.0), ("fill", "10", 26.17)],
+        )
+
+    def test_a_wrong_result_is_reported(self):
+        row = _packet_row(employee=self.VU, regular_hours=26.17, solo_premium_hours=0)
+        out, _calls = self._fold([row], {self.VU: 5.82}, self._vu_lines(), self._vu_lines())
+        self.assertEqual(out["folded"], [])
+        self.assertIn("after_unsplit", out["failed"][0])
+
+    def test_someone_still_owed_a_premium_is_left_to_the_split_repair(self):
+        row = _packet_row(employee=self.VU, regular_hours=26.17, solo_premium_hours=5.82)
+        out, calls = self._fold([row], {self.VU: 5.82}, self._vu_lines(), [])
+        self.assertEqual(out, {"folded": [], "failed": []})
+        self.assertEqual(calls, [])
+
+    def test_no_premium_line_means_no_grid_read(self):
+        row = _packet_row(employee=self.VU, regular_hours=26.17, solo_premium_hours=0)
+        out, calls = self._fold([row], {}, self._vu_lines(), [])
+        self.assertEqual(out, {"folded": [], "failed": []})
+        self.assertEqual(calls, [])
+
+    def test_a_blocked_employee_is_not_touched(self):
+        row = _packet_row(employee=self.VU, regular_hours=26.17, solo_premium_hours=0)
+        out, calls = self._fold(
+            [row], {self.VU: 5.82}, self._vu_lines(), [], skip={self.VU}
+        )
+        self.assertEqual(calls, [])
+
+    def test_the_draft_run_folds_back_before_the_split(self):
+        import inspect
+
+        from skills.adp_run_automation import payroll_draft_backend as mod
+
+        src = inspect.getsource(mod.run_live_preview)
+        self.assertLess(
+            src.index("_fold_back_unowed_rate2("), src.index("_apply_solo_rate2(")
+        )

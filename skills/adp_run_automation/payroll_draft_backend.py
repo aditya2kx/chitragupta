@@ -28,6 +28,28 @@ _APPROVE_DENY = (
 
 HOURS_TOLERANCE_HOURS = 0.5  # 30 minutes
 WAGE_TOLERANCE_DOLLARS = 1.0
+# Same bars as /payroll's "ADP matches /payroll" (apps/operator-console/lib/payroll/previewDiff.ts).
+PREVIEW_HOURS_TOLERANCE = 0.5
+PREVIEW_PAY_TOLERANCE = 1.0
+
+
+def preview_matches(
+    packet_hours: float | None,
+    packet_pay: float | None,
+    preview_hours: float | None,
+    preview_gross: float | None,
+) -> bool:
+    """Whether ADP's Preview agrees with the totals the run keyed.
+
+    An unknown side counts as a match: a missing reading is not evidence that
+    ADP is wrong, and re-running on it would loop.
+    """
+    if None in (packet_hours, packet_pay, preview_hours, preview_gross):
+        return True
+    return (
+        abs(float(packet_hours) - float(preview_hours)) <= PREVIEW_HOURS_TOLERANCE
+        and abs(float(packet_pay) - float(preview_gross)) <= PREVIEW_PAY_TOLERANCE
+    )
 
 
 @dataclass
@@ -536,6 +558,19 @@ def run_draft(
             fail_count=attempt,
         )
         return result
+    # Reaching Preview is not success: a Preview that disagrees with the keyed
+    # totals counts as a failed attempt, so the stale-draft re-run tries again
+    # (2026-12-14: both stores sat at "ok" with ADP off by $147 / $199).
+    matched = preview_matches(
+        packet_hours, packet_pay, result["preview_hours"], result["preview_gross"]
+    )
+    if not matched:
+        print(
+            f"[adp_payroll_draft] BREADCRUMB preview_mismatch store={store} "
+            f"period={period_start}..{period_end} keyed={packet_hours}h/${packet_pay} "
+            f"preview={result['preview_hours']}h/${result['preview_gross']} "
+            f"attempt={attempt}/{DRAFT_ATTEMPTS}"
+        )
     record_payroll_draft_run(
         store=store,
         period_start=period_start,
@@ -547,7 +582,7 @@ def run_draft(
         packet_pay=packet_pay,
         attempt_hours=packet_hours,
         attempt_pay=packet_pay,
-        fail_count=0,
+        fail_count=0 if matched else attempt,
     )
     return result
 
@@ -1912,6 +1947,142 @@ def classify_rate2_state(
     )
 
 
+def classify_unowed_rate2(
+    lines: list[dict], *, want_total: float | None, premium_rate: float
+) -> Rate2Plan:
+    """An employee owed no premium who still has a funded premium-rated line.
+
+    ``unsplit`` (empty the premium line, base row back to ``base_hours``),
+    ``clean`` (nothing to undo) or ``suspect`` (report, touch nothing).
+
+    Import resets every base row and leaves rate-2 lines in place, so when a
+    punch fix takes someone's solo time to zero their old line is left
+    stacked on top (2026-12-14 Austin: Vu +5.82h and Padron +3.32h at $16.25).
+    The split repair only visits employees still owed a premium.
+    """
+    funded = [r for r in lines if not _row_is_empty(r)]
+    if len(funded) < 2:
+        return Rate2Plan("clean")
+    if want_total is None or premium_rate <= 0 or len(funded) != 2:
+        return Rate2Plan(
+            "suspect", why=f"funded_rows={len(funded)} want_total={want_total}"
+        )
+    rated = [
+        r for r in funded if abs(float(r.get("rate") or 0) - premium_rate) < 0.005
+    ]
+    if len(rated) != 1:
+        return Rate2Plan("suspect", why=f"premium_rated_rows={len(rated)}")
+    premium_row = rated[0]
+    base_row = next(r for r in funded if r is not premium_row)
+    base = float(base_row.get("reg") or 0)
+    total = round(base + float(premium_row.get("reg") or 0), 2)
+    if abs(base - want_total) >= 0.011 and abs(total - want_total) >= 0.011:
+        return Rate2Plan(
+            "suspect", why=f"base={base} total={total} want_total={want_total}"
+        )
+    return Rate2Plan(
+        "unsplit",
+        base_index=str(base_row.get("row_index")),
+        base_hours=want_total,
+        reuse_index=str(premium_row.get("row_index")),
+        why=f"unowed_premium_line on_line={premium_row.get('reg')} base={base}",
+    )
+
+
+def _fold_back_unowed_rate2(
+    page,
+    packet: list[PayrollPacketRow],
+    *,
+    premium_rate: float,
+    on_rate2_line: dict[str, float],
+    skip: set[str] | None = None,
+) -> dict:
+    """Empty premium lines for employees now owed no premium (see ``classify_unowed_rate2``).
+
+    The premium line is emptied before the base row is raised, so a stall
+    leaves the draft short rather than overstated. Each employee is tried once.
+    """
+    skip_k = {name_key(s) for s in (skip or set())}
+    on_line_k = {name_key(k) for k, v in on_rate2_line.items() if v > 0}
+    want = {
+        name_key(r.employee): round(float(r.regular_hours or 0), 2)
+        for r in packet
+        if float(r.solo_premium_hours or 0) <= 0
+        and name_key(r.employee) in on_line_k
+        and name_key(r.employee) not in skip_k
+    }
+    folded: list[str] = []
+    failed: list[str] = []
+    for key, want_total in want.items():
+        _dismiss_adp_error_dialog(page)
+        page_map = _paginate_timecard_detail(page)
+        name, rec = next(
+            ((n, r) for n, r in page_map.items() if name_key(n) == key),
+            (None, None),
+        )
+        if name is None:
+            continue
+        lines = rec.get("rows") or []
+        plan = classify_unowed_rate2(
+            lines, want_total=want_total, premium_rate=premium_rate
+        )
+        if plan.verdict == "clean":
+            continue
+        if plan.verdict == "suspect":
+            failed.append(f"{name}: unowed_premium_line {plan.why}")
+            print(
+                f"[adp_payroll_draft] BREADCRUMB solo_rate2_unsplit_failed {name!r} "
+                f"{plan.why} — CHECK THE DRAFT IN ADP",
+                flush=True,
+            )
+            continue
+        row_page = {str(r.get("row_index")): int(r.get("page_no") or 0) for r in lines}
+        try:
+            _grid_goto_page(page, row_page.get(str(plan.reuse_index), 0))
+            if not _fill_checked(
+                page, employee=name, amount=0.0, row_index=plan.reuse_index
+            ):
+                raise RuntimeError("premium_clear_failed")
+            base_now = next(
+                (
+                    float(r.get("reg") or 0)
+                    for r in lines
+                    if str(r.get("row_index")) == plan.base_index
+                ),
+                0.0,
+            )
+            if abs(base_now - want_total) >= 0.011:
+                _grid_goto_page(page, row_page.get(plan.base_index, 0))
+                if not _fill_checked(
+                    page, employee=name, amount=want_total, row_index=plan.base_index
+                ):
+                    raise RuntimeError(f"base_fill_failed want={want_total}")
+            page.wait_for_timeout(600)
+            after = [
+                r for r in _employee_rows_all_pages(page, name) if not _row_is_empty(r)
+            ]
+            after_total = round(sum(float(r.get("reg") or 0) for r in after), 2)
+            if len(after) != 1 or abs(after_total - want_total) >= 0.011:
+                raise RuntimeError(
+                    f"after_unsplit funded={len(after)} total={after_total} "
+                    f"want={want_total}"
+                )
+            folded.append(name)
+            print(
+                f"[adp_payroll_draft] BREADCRUMB solo_rate2_unsplit {name!r} "
+                f"{plan.why} total={want_total}",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            failed.append(f"{name}: {exc}")
+            print(
+                f"[adp_payroll_draft] BREADCRUMB solo_rate2_unsplit_failed {name!r} "
+                f"{type(exc).__name__}: {exc} — CHECK THE DRAFT IN ADP",
+                flush=True,
+            )
+    return {"folded": folded, "failed": failed}
+
+
 def _apply_solo_rate2(
     page,
     packet: list[PayrollPacketRow],
@@ -3249,6 +3420,18 @@ def run_live_preview(
                 # The one exception is a mismatch that *is* a half-applied split:
                 # blocking on it deadlocks, since the broken state can then only
                 # ever be fixed by hand. Hours are re-read below either way.
+                unsplit = _fold_back_unowed_rate2(
+                    page,
+                    packet,
+                    premium_rate=_solo_premium_rate(store),
+                    on_rate2_line=on_rate2_line,
+                    skip=blocked_names,
+                )
+                if unsplit["folded"] or unsplit["failed"]:
+                    print(
+                        f"[adp_payroll_draft] BREADCRUMB solo_rate2_unsplit_done "
+                        f"folded={len(unsplit['folded'])} failed={len(unsplit['failed'])}"
+                    )
                 rate2 = _apply_solo_rate2(
                     page,
                     packet,
@@ -3269,9 +3452,9 @@ def run_live_preview(
                     "[adp_payroll_draft] BREADCRUMB post_rate2_guardrail "
                     f"n={len(guardrail_fails)} hours={adp_hours}"
                 )
-                if rate2["failed"]:
+                if rate2["failed"] or unsplit["failed"]:
                     guardrail_fails = guardrail_fails + [
-                        f"solo_rate2:{f}" for f in rate2["failed"]
+                        f"solo_rate2:{f}" for f in rate2["failed"] + unsplit["failed"]
                     ]
                 shots.append(screenshot_preview(page, "after-solo-rate2"))
             elif any(float(r.solo_premium_hours or 0) > 0 for r in packet):

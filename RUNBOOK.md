@@ -338,6 +338,19 @@ premium). After every **Sync ADP** / punch-fix resync and every verified nightly
   A run that fails at sign-in is not retried in the same job — a second sign-in can text another
   OTP; the next Sync ADP retries it. The stuck-Preview screenshot goes to
   `gs://<bucket>/<CT date>/evidence/` (`BREADCRUMB no_preview_evidence`).
+- **A Preview that disagrees is a failed attempt too.** Reaching Preview is not enough: if
+  Preview's hours or gross differ from the keyed totals by more than /payroll's bars (0.5h / $1),
+  the run stays `ok` (its reading is real) but records `fail_count` = this attempt
+  (`BREADCRUMB preview_mismatch keyed=… preview=…`), and the stale-draft check re-runs it under the
+  same 3-attempt cap. Before 2026-12-15 such a run counted as current and nothing re-ran it
+  (2026-12-14: Austin +9.14h / +$147.27, Houston −$198.52 sat at "ok"). A mismatch caused by ADP
+  setup (an earning column missing from the grid, an employee without the premium rate) cannot
+  be fixed by re-running; it stops at `draft_gave_up` after 3 tries and /payroll keeps showing it.
+- **Premium lines nobody is owed are emptied.** Import resets base rows and keeps rate-2 lines,
+  so when a punch fix takes someone's solo time to zero their old $16.25 line stays stacked on top
+  of a full base row. Before the split, `_fold_back_unowed_rate2` empties that line (premium first,
+  then the base row back to the console's hours if needed) and reads the grid back
+  (`BREADCRUMB solo_rate2_unsplit` / `solo_rate2_unsplit_failed`).
 - **Hourly check** `bhaga-payroll-reconcile-<store>` (Cloud Scheduler hourly 08-20 CT at the store profile's
   `payroll_reconcile_minute`: Austin :35, Houston :50, so the two stores' ADP sign-ins — one shared
   login and OTP — never start together; job env
