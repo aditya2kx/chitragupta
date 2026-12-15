@@ -811,6 +811,9 @@ export function cashflowForecast(input: ForecastInput): Forecast {
   const near = (t: HistoryTxn, amount: number, share: number) => Math.abs(t.amount - amount) <= Math.abs(amount) * share;
   const sameSub = (t: HistoryTxn, l: { categoryId: string; subcategoryId: string | null }) =>
     (t.subcategoryId ?? t.categoryId) === (l.subcategoryId ?? l.categoryId);
+  // The bank may file a payment under a sibling subcategory (an HQ tub installment as dry goods):
+  // an exact amount in the same category still pays the line.
+  const sameCat = (t: HistoryTxn, l: { categoryId: string }) => t.categoryId === l.categoryId;
   const paidBy = (amount: number, earliest: string, covers: (t: HistoryTxn) => boolean) => {
     const hit = [...history.filter(covers), ...unsorted.filter((t) => near(t, amount, 0.01))]
       .filter((t) => !claimed.has(t) && t.date >= earliest && t.date <= today)
@@ -821,7 +824,7 @@ export function cashflowForecast(input: ForecastInput): Forecast {
   const myEstimates = estimates.filter((e) => e.store === store).sort((a, b) => a.date.localeCompare(b.date));
   for (const e of myEstimates) {
     const amount = e.amountCents / 100;
-    if (e.date <= to && paidBy(amount, addDays(e.date, -7), (t) => sameSub(t, e) && near(t, amount, 0.1))) continue;
+    if (e.date <= to && paidBy(amount, addDays(e.date, -7), (t) => (sameSub(t, e) && near(t, amount, 0.1)) || (sameCat(t, e) && near(t, amount, 0.005)))) continue;
     const late = e.date < from && month(e.date) === thisMonth;
     push({
       id: `estimate:${e.id}`,
@@ -843,7 +846,7 @@ export function cashflowForecast(input: ForecastInput): Forecast {
     for (const d of ruleDates(r, onDay(thisMonth, 1), to)) {
       if (
         month(d) === thisMonth &&
-        paidBy(amount, addDays(d, -10), (t) => ruleCovers(r, t) || (sameSub(t, r) && near(t, amount, 0.02)))
+        paidBy(amount, addDays(d, -10), (t) => ruleCovers(r, t) || (sameSub(t, r) && near(t, amount, 0.02)) || (sameCat(t, r) && near(t, amount, 0.005)))
       )
         continue;
       const late = d < from;

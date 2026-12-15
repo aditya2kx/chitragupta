@@ -565,6 +565,14 @@ describe("estimates not yet in the bank", () => {
     expect(f.lines.find((l) => l.estimateId === "hq-1")).toBeUndefined();
   });
 
+  it("drops it when the bank filed the exact payment under a sibling subcategory, but not a different amount", () => {
+    const row = (amount: number) => ({ date: "2026-12-08", amount, categoryId: "inventory_food_supplies", subcategoryId: HQ_DRY, counterparty: "PSFdistributionBankaccount" });
+    const paid = cashflowForecast({ ...base, estimates: [est], history: [...base.history, row(-7650)] });
+    expect(paid.lines.find((l) => l.estimateId === "hq-1")).toBeUndefined();
+    const other = cashflowForecast({ ...base, estimates: [est], history: [...base.history, row(-7000)] });
+    expect(other.lines.find((l) => l.estimateId === "hq-1")).toBeDefined();
+  });
+
   it("drops it when the payment is in the bank uncategorized (still pending) at the same amount", () => {
     const pending = { date: "2026-12-08", amount: -7650, categoryId: "", subcategoryId: null, counterparty: null };
     const f = cashflowForecast({ ...base, estimates: [est], unsorted: [pending] });
