@@ -108,10 +108,10 @@ function isMonday(iso: unknown): boolean {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso && d.getUTCDay() === 1;
 }
 
-/** A running "Send ClickUp message" job, if any (survives a reload). */
+/** A running "Send schedule message" job, if any (survives a reload). */
 export type ScheduleWriteRun = { mode: "dm"; weekStarts: string[]; to: "dm" | "channel" };
 
-/** The ADP schedule-write message job still running, if any (poll target for Send ClickUp message). */
+/** The ADP schedule-write message job still running, if any (poll target for Send schedule message). */
 export async function schedulePushStatusAction(): Promise<ActionAck<{ running: ScheduleWriteRun | null }>> {
   const denied = await actionDenied("schedulePushStatusAction");
   if (denied) return denied;

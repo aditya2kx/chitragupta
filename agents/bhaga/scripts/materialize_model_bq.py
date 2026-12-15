@@ -303,6 +303,7 @@ _SOLO_CONFIG_DEFAULTS: dict[str, str] = {
     "solo_shift_premium_rate_dollars": "16.25",
     "solo_shift_effective_date": "2026-09-07",
     "solo_shift_remote_days": "[]",
+    "solo_shift_end_date": "",
 }
 
 
@@ -381,6 +382,7 @@ def load_solo_config(store: str) -> SoloConfig:
         ),
         effective_date=_val("solo_shift_effective_date"),
         remote_days=remote_days,
+        end_date=_val("solo_shift_end_date").strip(),
     )
 
 

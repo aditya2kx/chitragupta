@@ -450,6 +450,7 @@ code deploy (user-preferences #29):
 | `solo_shift_eligible_base_rate_dollars` | Base rate that qualifies for the premium |
 | `solo_shift_premium_rate_dollars` | Rate paid for solo hours |
 | `solo_shift_effective_date` | First date the premium applies |
+| `solo_shift_end_date` | First date the premium **stops** (exclusive; blank = open-ended). Set ahead of time: `/prod-ops solo-premium-end 2027-01-04 [store=houston]` (both stores by default; `clear` removes it). The superseded value is kept in the row's `notes`. From that date solo hours still show but earn $0, `/payroll` drops the premium, and the draft's fold-back empties any leftover $16.25 line |
 | `solo_shift_remote_days` | JSON list of shifts worked away from the shop |
 
 #### Remote shifts are not floor coverage
@@ -2240,7 +2241,12 @@ line per active hourly person (`unavailability_reminder.unmarked_mentions`, pend
 unavailability) naming the picked weeks they left empty. **Send me a draft** types it, with a
 "copy and post" header, into the operator's private `#jarvis-drafts` channel (the reminder's
 `DRAFTS_CHANNEL_ID`); **Post to Shift Coverage** (`BHAGA_SCHEDULE_MESSAGE_TO=channel`) types
-`team_post` only — from `@everyone`, no header — into `clickup.shift_coverage_channel`. Both go
+`team_post` only — from `@everyone`, no header — into `clickup.shift_coverage_channel`. A store whose
+profile has a `slack` block (Houston; Austin since 2026-12-15, whose crew chat moved to Slack) posts both
+through the Palmetto Slack bot instead: the team note to `slack.shift_coverage_channel`, the draft to
+`slack.drafts_channel`, `<@id>` tags from the Slack roster; a Slack failure logs
+`BREADCRUMB adp_publish_dm … error=…` and the console shows the send as failed (the bot must be a member of a
+private channel, else `channel_not_found`). Otherwise both go
 through the ClickUp web app (`skills/clickup_browser`, the reminder's stored session) so `@everyone`
 and people are real mentions (the API stores them as text, Issue #435); if the browser fails the API
 sends the same text — the draft as a DM to team_pulse's DM user — with

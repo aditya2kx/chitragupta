@@ -55,6 +55,21 @@ class ProdOpsTests(unittest.TestCase):
             with self.assertRaises(RequestError, msg=body):
                 parse_comment(body)
 
+    def test_solo_premium_end_takes_a_date_or_clear(self):
+        cmd = commands(parse_comment("/prod-ops solo-premium-end 2027-01-04"), "640")[0]
+        self.assertEqual(cmd[1:], ["-m", "agents.bhaga.scripts.set_solo_premium_end", "--by", "prod-ops PR #640",
+                                   "2027-01-04"])
+        cmd = commands(parse_comment("/prod-ops solo-premium-end clear store=houston"), None)[0]
+        self.assertEqual(cmd[1:], ["-m", "agents.bhaga.scripts.set_solo_premium_end", "--by", "prod-ops",
+                                   "--store", "houston", "clear"])
+        self.assertEqual(prod_ops.tier(parse_comment("/prod-ops solo-premium-end clear"), Path("."))[0],
+                         "changes-prod")
+        for body in ("/prod-ops solo-premium-end", "/prod-ops solo-premium-end 2027-02-30",
+                     "/prod-ops solo-premium-end Jan4", "/prod-ops solo-premium-end 2027-01-04 store=mars",
+                     "/prod-ops solo-premium-end 2027-01-04 extra"):
+            with self.assertRaises(RequestError, msg=body):
+                parse_comment(body)
+
     def test_shift_windows_takes_a_first_name_and_windows(self):
         cmd = commands(parse_comment("/prod-ops shift-windows Ana 09:00-17:00 16:00-20:30"), "480")[0]
         self.assertEqual(cmd[1:], ["-m", "agents.bhaga.scripts.set_shift_windows", "--by", "prod-ops PR #480",

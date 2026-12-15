@@ -54,10 +54,10 @@ afterEach(() => {
 });
 
 describe("AdpScheduleFinalize: the suggested week goes through the Changes to ADP tray (Issue #434)", () => {
-  it("has no ADP write buttons of its own — only add-to-changes and the ClickUp message", () => {
+  it("has no ADP write buttons of its own — only add-to-changes and the schedule message", () => {
     setup([ADD, OPEN, PUB]);
     const names = screen.getAllByRole("button").map((b) => b.textContent);
-    expect(names).toEqual(["Review & add to changes", "Send ClickUp message"]);
+    expect(names).toEqual(["Review & add to changes", "Send schedule message"]);
     expect(screen.getByTestId("adp-finalize-status").textContent).toBe(
       "3 suggested shifts (18.0h, 2 open) aren't in ADP yet. 1 shift in ADP is still a draft staff can't see. Add them to your changes, then Apply to ADP.",
     );
@@ -221,11 +221,11 @@ describe("AdpScheduleFinalize Update weeks › Re-plan", () => {
   });
 });
 
-describe("AdpScheduleFinalize Send ClickUp message", () => {
+describe("AdpScheduleFinalize Send schedule message", () => {
   it("opens a choice and can DM", async () => {
     sendMessage.mockResolvedValue({ ok: true, data: { weekStarts: [WEEK] } });
     setup([]);
-    fireEvent.click(screen.getByRole("button", { name: "Send ClickUp message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send schedule message" }));
     expect(sendMessage).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole("button", { name: "Send me a draft" }));
     await waitFor(() => expect(sendMessage).toHaveBeenCalledWith([WEEK], "dm"));
@@ -234,14 +234,14 @@ describe("AdpScheduleFinalize Send ClickUp message", () => {
   it("can post to Shift Coverage", async () => {
     sendMessage.mockResolvedValue({ ok: true, data: { weekStarts: [WEEK] } });
     setup([]);
-    fireEvent.click(screen.getByRole("button", { name: "Send ClickUp message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send schedule message" }));
     fireEvent.click(await screen.findByRole("button", { name: "Post to Shift Coverage" }));
     await waitFor(() => expect(sendMessage).toHaveBeenCalledWith([WEEK], "channel"));
   });
 
   it("is off while ADP schedule writes are off", () => {
     setup([ADD], false);
-    expect((screen.getByRole("button", { name: "Send ClickUp message" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Send schedule message" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
@@ -269,7 +269,7 @@ describe("AdpScheduleFinalize: several weeks in one go", () => {
     expect(weekBox(LATER).hasAttribute("data-disabled")).toBe(true);
     expect(within(screen.getByTestId(`week-${LATER}`)).getByText("In ADP or your changes")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add 2 lines to changes · 2 weeks" }));
-    fireEvent.click(screen.getByRole("button", { name: "Send ClickUp message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send schedule message" }));
     expect(await screen.findByText("Covers Oct 26 – Nov 1 and Nov 2–8.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Post to Shift Coverage" }));
     await waitFor(() => expect(sendMessage).toHaveBeenCalledWith([WEEK, NEXT], "channel"));
@@ -277,7 +277,7 @@ describe("AdpScheduleFinalize: several weeks in one go", () => {
 
   it("can't send a message with no week picked", async () => {
     setup([ADD]);
-    fireEvent.click(screen.getByRole("button", { name: "Send ClickUp message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send schedule message" }));
     await screen.findByText("Send the schedule message");
     fireEvent.click(weekBox(WEEK));
     expect(screen.getByText("Pick at least one week.")).toBeTruthy();
