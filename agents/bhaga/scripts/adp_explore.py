@@ -150,6 +150,20 @@ _JS_CLICK_TEXT = """(label) => {
 }"""
 
 
+_JS_REASON_OPTIONS = """() => {
+  const out = [];
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('option,[role=option],sdf-select-option,li')) {
+      const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (t && t.length < 60) out.push(t);
+    }
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot);
+  };
+  for (const d of document.querySelectorAll('[role=dialog],sdf-focus-pane,sdf-modal')) walk(d);
+  return out.slice(0, 40);
+}"""
+
+
 def _js_click_text(page, label: str, *, budget_ms: int = 10_000) -> bool:
     """ADP's sdf-link hosts report as hidden to Playwright, so click them from the DOM."""
     for _ in range(budget_ms // 500):
@@ -205,7 +219,17 @@ def add_rate(page, employee: str, rate: float, *, dashboard: str, shot) -> int:
         print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_save_button")
         return 1
     page.wait_for_timeout(4000)
-    shot("add-rate-saved")
+    shot("add-rate-staged")
+    # Save rate only stages the card; the Payroll info form's own Save persists it.
+    if not _js_click_text(page, "Save"):
+        print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_profile_save")
+        return 1
+    page.wait_for_timeout(4000)
+    shot("add-rate-profile-save")
+    if "Reason for rate change" in pib._page_text(page):
+        options = page.evaluate(_JS_REASON_OPTIONS)
+        print(f"[adp_setup] BREADCRUMB add_rate_needs_reason {employee!r} options={options}")
+        return 1
     after = _cards_on_profile(page, employee, dashboard)
     outcome = add_rate_outcome(before, after, rate)
     print(f"[adp_setup] BREADCRUMB add_rate_{outcome} {employee!r} rate={rate} before={before} after={after}")
