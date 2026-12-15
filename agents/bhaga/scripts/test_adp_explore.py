@@ -2,7 +2,7 @@ import base64
 import json
 import unittest
 
-from agents.bhaga.scripts.adp_explore import add_rate_outcome, decode_steps, rate_cards, refused
+from agents.bhaga.scripts.adp_explore import _money, add_rate_outcome, decode_steps, rate_cards, refused
 
 
 def b64(steps) -> str:
@@ -51,3 +51,11 @@ class TestAddRate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMoney(unittest.TestCase):
+    def test_masked_value_parses(self):
+        self.assertEqual(_money("$16.25"), 16.25)
+
+    def test_empty_never_matches_a_rate(self):
+        self.assertFalse(abs(_money("") - 16.25) < 0.005)

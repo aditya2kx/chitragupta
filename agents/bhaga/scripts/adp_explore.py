@@ -62,6 +62,11 @@ def decode_steps(b64: str) -> list[dict]:
     return steps
 
 
+def _money(text: str) -> float:
+    digits = re.sub(r"[^0-9.]", "", text or "")
+    return float(digits) if digits else float("nan")
+
+
 def rate_cards(cards: list[dict]) -> list[tuple[float, bool]]:
     """(rate, is_default) per Payroll info pay-rate card that has rendered its rate."""
     out = []
@@ -131,6 +136,29 @@ def _shot(page, name: str, out: pathlib.Path, today: datetime.date, n: int) -> N
         print(f"[adp_explore] BREADCRUMB evidence {upload_evidence(f, refresh_date=today)}")
 
 
+_JS_CLICK_TEXT = """(label) => {
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('sdf-link,sdf-button,a,button,[role=button],[role=link]')) {
+      if ((el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim() === label) {
+        el.scrollIntoView(); el.click(); return true;
+      }
+    }
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot && walk(el.shadowRoot)) return true;
+    return false;
+  };
+  return walk(document);
+}"""
+
+
+def _js_click_text(page, label: str, *, budget_ms: int = 10_000) -> bool:
+    """ADP's sdf-link hosts report as hidden to Playwright, so click them from the DOM."""
+    for _ in range(budget_ms // 500):
+        if page.evaluate(_JS_CLICK_TEXT, label):
+            return True
+        page.wait_for_timeout(500)
+    return False
+
+
 def _cards_on_profile(page, employee: str, dashboard: str) -> list[tuple[float, bool]]:
     """Payroll info sometimes renders blank; reopening from the Directory recovers it."""
     for attempt in range(1, pib.PAYROLL_INFO_ATTEMPTS + 1):
@@ -153,16 +181,26 @@ def add_rate(page, employee: str, rate: float, *, dashboard: str, shot) -> int:
     if any(abs(r - rate) < 0.005 for r, _ in before):
         print(f"[adp_setup] BREADCRUMB add_rate_already {employee!r} rate={rate}")
         return 0
-    if not _click(page, "Add a new rate"):
+    if not _js_click_text(page, "Add a new rate"):
         print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_add_link")
         return 1
     page.wait_for_timeout(2500)
     box = page.get_by_label("Hourly rate")
     if not box.count():
-        box = page.locator("input:visible")
-    box.first.fill(f"{rate:.2f}")
+        shot("add-rate-no-field")
+        print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_hourly_rate_field")
+        return 1
+    box = box.first
+    box.click()
+    box.press_sequentially(f"{rate:.2f}", delay=80)
+    typed = box.input_value()
     shot("add-rate-filled")
-    page.get_by_role("button", name="Save rate").first.click(timeout=8_000)
+    if not abs(_money(typed) - rate) < 0.005:
+        print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=typed_mismatch value={typed!r}")
+        return 1
+    if not _js_click_text(page, "Save rate"):
+        print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_save_button")
+        return 1
     page.wait_for_timeout(4000)
     shot("add-rate-saved")
     after = _cards_on_profile(page, employee, dashboard)
