@@ -1,3 +1,7 @@
+## 2026-12-15 — Payroll drafts re-run when ADP Preview disagrees; unowed premium lines emptied
+
+The Nov 30 – Dec 13 drafts reached Preview for both stores but disagreed with `/payroll`, and nothing re-ran them because a run that reached Preview counted as current. Now a disagreeing Preview counts as a failed attempt and the hourly check re-runs it (3 tries). Austin (+9.14h / +$147.27) was stale $16.25 lines on Vu (5.82h) and Padron (3.32h), whose solo time a punch fix had taken to zero; the draft now empties those lines. Two ADP setup gaps are left for the operator: Houston's Enter-payroll grid has no NQCCTips Owed column (−$198.52, all tips), and Cruz has no $16.25 rate in her ADP profile (−$1.28).
+
 ## 2026-12-14 — Payroll: wage advances recovered through ADP's Advance deduction (Issue #623)
 
 `/payroll` records money paid outside ADP (e.g. Ariel's $150 Zelle advance, Houston) with proof screenshots / PDFs, editable until a payroll carries it, then locked except proof and note; history is kept. Each payroll draft first sets the employee's ADP profile **Advance** deduction (goal = total advanced, never lowered once repaid), so ADP recovers it from the next check with gross unchanged. The per-employee table shows Advance (deducted) and After advance. Houston was missing its Monday draft job: `bhaga-payroll-draft-houston` now runs 07:30 CT.

@@ -106,6 +106,7 @@ from agents.bhaga.scripts.gcs_cache import (
     evidence_prefix,
 )
 from core.config_loader import refresh_access_token, resolve_sheet_id
+from skills.adp_run_automation.payroll_draft_backend import preview_matches
 from skills.bhaga_config.dates import coerce_iso_date
 from skills.bhaga_config.state_adapter import (
     clear_pending_otp as _adapter_clear_pending_otp,
@@ -555,7 +556,8 @@ def _open_payroll_drafts(store: str) -> list[dict]:
         SELECT FORMAT_DATE('%F', d.period_start) AS period_start,
                FORMAT_DATE('%F', d.period_end) AS period_end,
                d.status, d.error, d.packet_hours, d.packet_pay,
-               d.attempt_hours, d.attempt_pay, d.fail_count
+               d.attempt_hours, d.attempt_pay, d.fail_count,
+               d.preview_hours, d.preview_gross
         FROM {fq('payroll_draft_runs')} d
         LEFT JOIN {fq('vw_model_period_summary')} s
           ON s.period_start = d.period_start AND s.period_end = d.period_end
@@ -621,11 +623,21 @@ def _same_totals(hours: float, pay: float, ref_hours, ref_pay) -> bool:
 def _draft_prior_fails(d: dict, hours: float, pay: float) -> int | None:
     """Earlier failed attempts of these totals; ``None`` means ADP already has them.
 
-    An ok draft keyed from the same totals is current. A failure counts only
-    against the totals it tried — new totals start a fresh 3 attempts.
+    An ok draft keyed from the same totals is current only if its Preview
+    agreed with them; one that did not is retried as a failed attempt. A
+    failure counts only against the totals it tried — new totals start a
+    fresh 3 attempts.
     """
     if d.get("status") == "ok":
-        return None if _same_totals(hours, pay, d.get("packet_hours"), d.get("packet_pay")) else 0
+        if not _same_totals(hours, pay, d.get("packet_hours"), d.get("packet_pay")):
+            return 0
+        if preview_matches(
+            d.get("packet_hours"), d.get("packet_pay"),
+            d.get("preview_hours"), d.get("preview_gross"),
+        ):
+            return None
+        # Rows written before mismatches counted carry fail_count 0.
+        return max(int(d.get("fail_count") or 0), 1)
     if _same_totals(hours, pay, d.get("attempt_hours"), d.get("attempt_pay")):
         return int(d.get("fail_count") or 1)
     return 0
@@ -708,8 +720,8 @@ def _refresh_stale_payroll_drafts(store: str, *, materialize_first: bool = True)
             print(
                 f"[adp_payroll_draft] BREADCRUMB draft_stale period={ps}..{pe} "
                 f"status={d.get('status')} keyed={d.get('packet_hours')}h/${d.get('packet_pay')} "
-                f"now={hours}h/${pay} attempt={prior_fails + 1}/{DRAFT_ATTEMPTS} "
-                "— re-running the In Progress draft"
+                f"now={hours}h/${pay} preview={d.get('preview_hours')}h/${d.get('preview_gross')} "
+                f"attempt={prior_fails + 1}/{DRAFT_ATTEMPTS} — re-running the In Progress draft"
             )
             results.append(
                 run_draft_until_preview(

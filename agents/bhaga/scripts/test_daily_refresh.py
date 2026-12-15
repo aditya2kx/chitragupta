@@ -2488,6 +2488,35 @@ class TestRefreshStalePayrollDrafts(unittest.TestCase):
         mat.assert_called_once()
         run.assert_called_once()
 
+    # Prod 2026-12-14 Austin: keyed totals equal /payroll, Preview 9.14h / $147.27 over.
+    MISMATCHED = {**DRAFT, "packet_hours": 323.5, "packet_pay": 5669.57,
+                  "preview_hours": 332.64, "preview_gross": 5816.84, "fail_count": 0}
+
+    def test_an_ok_draft_whose_preview_disagreed_is_rerun(self):
+        _out, _mat, run = self._run((323.5, 5669.57), drafts=[self.MISMATCHED])
+        kw = run.call_args.kwargs
+        self.assertEqual(kw["prior_fails"], 1)
+        self.assertIs(kw["resume_only"], True)
+        self.assertIs(kw["allow_start"], False)
+
+    def test_the_hourly_check_reruns_a_disagreeing_preview(self):
+        _out, mat, run = self._run((323.5, 5669.57), drafts=[self.MISMATCHED],
+                                   materialize_first=False)
+        mat.assert_called_once()
+        run.assert_called_once()
+
+    def test_three_disagreeing_previews_give_up(self):
+        out, _mat, run = self._run((323.5, 5669.57),
+                                   drafts=[{**self.MISMATCHED, "fail_count": 3}])
+        self.assertEqual(out, [])
+        run.assert_not_called()
+
+    def test_an_ok_draft_whose_preview_agreed_is_current(self):
+        agreed = {**self.MISMATCHED, "preview_hours": 323.5, "preview_gross": 5669.9}
+        out, _mat, run = self._run((323.5, 5669.57), drafts=[agreed])
+        self.assertEqual(out, [])
+        run.assert_not_called()
+
 
 class TestStampAfterRawLoad(unittest.TestCase):
     """The nightly load blanks scraped_at; /payroll reads it as "hours read from ADP" (#579)."""

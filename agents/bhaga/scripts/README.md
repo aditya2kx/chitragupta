@@ -88,7 +88,7 @@ Entry point for the Cloud Run Job is `daily_refresh.py` (via `daily_refresh_wrap
    date-bracketed pool model ($20 pool split equally among in-hours part-time staff, effective
    2026-06-08; legacy $10-base / $20-named-shoutout for reviews before that date), rebuild
    `review_bonus_period`. Idempotent on rerun.
-8b. **ADP payroll draft** (Issue #251, `BHAGA_ADP_PAYROLL_DRAFT=1` only): Monday 07:00 after a Sunday period-end, **headless** Start → fill NQCCTips/Bonus/Misc → Preview (leave draft). Never Approve. Writes `payroll_draft_runs` (Preview URL). Default env unset. Visible browser only with `BHAGA_ADP_HEADED=1`.
+8b. **ADP payroll draft** (Issue #251, `BHAGA_ADP_PAYROLL_DRAFT=1` only): Monday 07:00 after a Sunday period-end, **headless** Start → fill NQCCTips/Bonus/Misc → Preview (leave draft). Never Approve. Writes `payroll_draft_runs` (Preview URL). Default env unset. Visible browser only with `BHAGA_ADP_HEADED=1`. A Preview that disagrees with the keyed totals (`preview_matches`, 0.5h / $1) is stored `ok` with `fail_count` = attempt, so `_refresh_stale_payroll_drafts` re-runs it (3-attempt cap); premium lines left on employees now owed no premium are emptied before the split (`_fold_back_unowed_rate2`). See `RUNBOOK.md` § out-of-date drafts.
 
 9. **Inventory ingest** (`ingest_inventory.py`): pull ClickUp closing-form submissions from the
    "Closing" list, parse per-base inventory quantities via `skills/inventory_parse/parse.py`, and
