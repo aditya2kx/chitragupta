@@ -184,9 +184,12 @@ def add_rate(page, employee: str, rate: float, *, dashboard: str, shot) -> int:
     if not _js_click_text(page, "Add a new rate"):
         print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_add_link")
         return 1
-    page.wait_for_timeout(2500)
     box = page.get_by_label("Hourly rate")
-    if not box.count():
+    for _ in range(40):
+        if box.count():
+            break
+        page.wait_for_timeout(500)
+    else:
         shot("add-rate-no-field")
         print(f"[adp_setup] BREADCRUMB add_rate_failed {employee!r} why=no_hourly_rate_field")
         return 1
