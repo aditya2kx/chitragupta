@@ -15,7 +15,7 @@ import re
 import sys
 from dataclasses import dataclass, asdict
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, NamedTuple
+from typing import Any, Iterable, NamedTuple
 from zoneinfo import ZoneInfo
 
 _APPROVE_DENY = (
@@ -2506,12 +2506,52 @@ def _preview_pay_rows(page) -> dict[str, dict[str, float]]:
     return raw.get("rows") or {}
 
 
+def _read_all_preview_pages(page, *, max_pages: int = 6) -> dict[str, dict[str, float]]:
+    """Every Preview page's rows. After a page turn, wait until the rows change:
+    reading straight after the click returns the old page (2026-12-15 Houston read
+    only page 1 and reported 344.77h of 453.5h)."""
+    rows: dict[str, dict[str, float]] = {}
+    for _ in range(max_pages):
+        page_rows = _preview_pay_rows(page)
+        rows.update(page_rows)
+        nxt = page.locator("[data-test-id='pagination-chevron-right']").first
+        try:
+            if not (nxt.is_visible() and nxt.is_enabled()):
+                break
+            nxt.click()
+        except Exception:  # noqa: BLE001
+            break
+        before = set(page_rows)
+        for _ in range(20):
+            page.wait_for_timeout(500)
+            if set(_preview_pay_rows(page)) - before:
+                break
+        else:
+            print("[adp_payroll_draft] BREADCRUMB preview_next_page_unchanged")
+            break
+    return rows
+
+
 def combine_preview_totals(
     rows: dict[str, dict[str, float]],
     footer: dict[str, float | None] | None = None,
+    expected: Iterable[str] = (),
 ) -> tuple[float | None, float | None]:
-    """Prefer Preview footer Total hours / Gross pay; else sum grid rows."""
+    """Prefer Preview footer Total hours / Gross pay; else sum grid rows.
+
+    A row sum that is missing someone in `expected` (employees with hours on the
+    Enter grid) is a partial read — e.g. Preview's second page never loaded — and
+    is reported unknown, not as a total that disagrees.
+    """
     footer = footer or {}
+    seen = {name_key(n) for n in rows}
+    missing = sorted(n for n in expected if name_key(n) not in seen)
+    if missing:
+        print(
+            f"[adp_payroll_draft] BREADCRUMB preview_rows_partial read={len(rows)} "
+            f"missing={len(missing)} ({', '.join(missing[:5])})"
+        )
+        rows = {}
     row_h = round(sum(float(r.get("hours") or 0) for r in rows.values()), 2)
     row_g = round(sum(float(r.get("gross") or 0) for r in rows.values()), 2)
     fh = footer.get("hours")
@@ -3487,18 +3527,7 @@ def run_live_preview(
             shots.append(screenshot_preview(page, "preview"))
             preview_url = operator_adp_preview_url(page.url, payroll_home_url)
             print(f"[adp_payroll_draft] preview_url {preview_url}")
-            preview_rows: dict[str, dict[str, float]] = {}
-            for _ in range(3):
-                preview_rows.update(_preview_pay_rows(page))
-                nxt = page.locator("[data-test-id='pagination-chevron-right']").first
-                try:
-                    if nxt.is_visible() and nxt.is_enabled():
-                        nxt.click()
-                        page.wait_for_timeout(800)
-                        continue
-                except Exception:  # noqa: BLE001
-                    break
-                break
+            preview_rows = _read_all_preview_pages(page)
             _print_hours_wages_compare(
                 packet, adp_hours, preview_rows,
                 premium_rate=(
@@ -3506,7 +3535,10 @@ def run_live_preview(
                 ),
             )
             footer = _preview_footer_totals(page)
-            ph, pg = combine_preview_totals(preview_rows, footer)
+            ph, pg = combine_preview_totals(
+                preview_rows, footer,
+                expected=[n for n, h in adp_hours.items() if h > 0],
+            )
             preview_hours, preview_gross = ph, pg
             print(
                 f"[adp_payroll_draft] BREADCRUMB preview_totals "
