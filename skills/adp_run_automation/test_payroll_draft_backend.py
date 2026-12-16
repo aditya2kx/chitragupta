@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from skills.adp_run_automation.payroll_draft_backend import (
     _slack_guardrail,
@@ -20,6 +20,10 @@ from skills.adp_run_automation.payroll_draft_backend import (
     classify_rate2_state,
     classify_unowed_rate2,
     preview_matches,
+    missing_preview_rows,
+    _select_rate_checked,
+    store_dataset_mismatch,
+    PayrollPacketRow,
     draft_packet_totals,
     expected_gross_dollars,
     extra_rate_line_hours,
@@ -356,6 +360,69 @@ class TestPreviewMatches(unittest.TestCase):
     def test_an_unknown_reading_is_not_a_mismatch(self):
         self.assertTrue(preview_matches(100.0, 1500.0, None, None))
         self.assertTrue(preview_matches(None, None, 100.0, 1500.0))
+
+
+class TestStoreDatasetMismatch(unittest.TestCase):
+    """--store must agree with BHAGA_BQ_DATASET, or the packet is another store's."""
+
+    def test_houston_on_austin_dataset_is_refused(self):
+        why = store_dataset_mismatch("houston", "bhaga")
+        self.assertIn("BHAGA_BQ_DATASET=bhaga_houston", why)
+
+    def test_matching_datasets_pass(self):
+        self.assertIsNone(store_dataset_mismatch("houston", "bhaga_houston"))
+        self.assertIsNone(store_dataset_mismatch("palmetto", "bhaga"))
+
+
+class TestSelectRateTyped(unittest.TestCase):
+    """A rate added after the draft started is not offered; it is typed instead."""
+
+    B = "skills.adp_run_automation.payroll_draft_backend"
+
+    def _run(self, typed_ok, rate_after):
+        page = MagicMock()
+        with patch(f"{self.B}._select_available_rate", return_value=False), \
+             patch(f"{self.B}._fill_grid_amount", return_value=typed_ok) as fill, \
+             patch(f"{self.B}._employee_rows",
+                   return_value=[{"row_index": "3", "rate": rate_after}]):
+            ok = _select_rate_checked(page, employee="Cruz, Abril", row_index="3",
+                                      rate_dollars=16.25, attempts=1)
+        return ok, fill
+
+    def test_typed_rate_that_sticks_is_accepted(self):
+        ok, fill = self._run(True, 16.25)
+        self.assertTrue(ok)
+        self.assertEqual(fill.call_args.kwargs["col_id"], "rate_employee")
+
+    def test_typed_rate_that_did_not_stick_fails(self):
+        self.assertFalse(self._run(True, 15.25)[0])
+
+    def test_untypeable_cell_fails(self):
+        self.assertFalse(self._run(False, 15.25)[0])
+
+
+class TestMissingPreviewRows(unittest.TestCase):
+    """A Preview read that missed a page is not a reading (2026-12-15 Houston)."""
+
+    def _row(self, name, reg):
+        return PayrollPacketRow(employee=name, labor_type="hourly", regular_hours=reg, ot_hours=0.0,
+                                wage_rate=14.0, tips_dollars=0.0, bonus_dollars=0.0,
+                                misc_reimbursement_dollars=0.0)
+
+    def test_page_two_unread_is_reported(self):
+        packet = [self._row("Alderete, Justin L", 64.57), self._row("Villarreal, Cynthia M", 80.65),
+                  self._row("Wilkerson, Justine", 28.08), self._row("Washington, Heaven", 0.0)]
+        rows = {"Alderete, Justin L": {"hours": 64.57, "gross": 903.98}}
+        self.assertEqual(missing_preview_rows(rows, packet),
+                         ["Villarreal, Cynthia M", "Wilkerson, Justine"])
+
+    def test_full_read_and_zero_hour_people_are_complete(self):
+        packet = [self._row("Alderete, Justin L", 64.57), self._row("Washington, Heaven", 0.0)]
+        self.assertEqual(missing_preview_rows({"Alderete, Justin L": {"hours": 64.57}}, packet), [])
+
+    def test_adp_middle_initial_still_matches(self):
+        packet = [self._row("Johnson, Dolce", 53.83)]
+        self.assertEqual(missing_preview_rows({"Johnson, Dolce J": {"hours": 53.83}}, packet), [])
 
 
 class TestRunDraftUntilPreview(unittest.TestCase):

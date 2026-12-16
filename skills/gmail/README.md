@@ -50,3 +50,11 @@ python3 -m skills.gmail.search "subject:inventory report" --account palmetto
 python3 -m skills.gmail.read MESSAGE_ID --account palmetto
 python3 -m skills.gmail.labels list --account palmetto
 ```
+
+## Sign-in codes (`otp_inbox.py`)
+
+`otp_inbox.wait_for_code("from:adp", since_epoch=t)` polls adi@mypalmetto.co for a code mailed
+after `t` and returns it. It reads a read-only grant from Secret Manager `gmail_adi_palmetto`
+(`{refresh_token, client_id, client_secret, email}`), so it works on Cloud Run as well as the
+laptop; `otp_inbox.available()` is False when that grant cannot be read. ADP sign-in uses it
+before falling back to the Slack OTP ask (RUNBOOK §8).
