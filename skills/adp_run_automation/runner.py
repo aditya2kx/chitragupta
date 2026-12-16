@@ -865,6 +865,39 @@ def _pick_delivery(page, label_re: str) -> bool:
     return False
 
 
+def _await_adp_code(*, via_email: bool, sent_at: float, wait_s: int, store: str) -> str:
+    """The ADP code: read from the inbox when it was emailed, else asked for on Slack.
+
+    An emailed code that never shows up in the inbox falls back to the Slack ask,
+    so the operator can paste it from their mail rather than the sign-in failing.
+    """
+    from skills.slack.adapter import request_otp  # local import: optional dep
+    from agents.bhaga.scripts.otp_gate import OtpWaitTimeout  # local import
+
+    if via_email:
+        email_wait = min(wait_s, int(os.environ.get("BHAGA_OTP_EMAIL_WAIT_S", "180")))
+        print(f"[adp 2fa] reading the code from {otp_inbox.SECRET} (wait={email_wait}s)")
+        code = otp_inbox.wait_for_code("from:adp", since_epoch=sent_at, timeout_s=email_wait)
+        if code:
+            return code
+        print("[adp 2fa] BREADCRUMB otp_email_timeout — no ADP code mail in the inbox; asking on Slack")
+    hint = "emailed to adi@mypalmetto.co" if via_email else "+1-XXX-XXX-0038"
+    print(f"[adp 2fa] requesting OTP via Slack for store={store!r} (wait={wait_s}s); code {hint}")
+    code = request_otp(
+        user_id="U0APJRE5DC4",       # operator (primary_user_id from config.yaml)
+        portal_name="ADP",
+        timeout_seconds=wait_s,
+        phone_hint=hint,
+        agent="bhaga",
+    )
+    if not code:
+        raise OtpWaitTimeout(
+            f"ADP 2FA: no code from the {'inbox or ' if via_email else ''}operator within {wait_s}s. "
+            "ADP step will be skipped; next nightly will retry with a fresh code."
+        )
+    return code
+
+
 def _handle_adp_two_factor(page, *, store: str) -> None:
     """Drive ADP RUN's SMS-OTP 2FA flow with operator-in-the-loop via Slack.
 
@@ -985,10 +1018,7 @@ def _handle_adp_two_factor(page, *, store: str) -> None:
                        f"Current URL: {page.url}",
             )
 
-    # Step 4: request OTP via Slack DM, block until operator replies.
-    from skills.slack.adapter import request_otp  # local import: optional dep
-    from agents.bhaga.scripts.otp_gate import OtpWaitTimeout  # local import
-
+    # Step 4: read the code from the inbox, or ask on Slack and block until a reply.
     # Never wait longer than ADP keeps the passcode page alive. The page states
     # "This code is valid for 10 minutes" and then replaces itself with "Your
     # session has timed out due to inactivity" — so a 1800 s wait guaranteed
@@ -1003,25 +1033,7 @@ def _handle_adp_two_factor(page, *, store: str) -> None:
         int(os.environ.get("BHAGA_OTP_WAIT_S", "1800")),
         ADP_PASSCODE_TTL_S - 60,  # leave room to type it in and navigate
     )
-    if via_email:
-        print(f"[adp 2fa] reading the code from {otp_inbox.SECRET} (wait={wait_s}s)")
-        code = otp_inbox.wait_for_code("from:adp", since_epoch=sent_at, timeout_s=wait_s)
-        if not code:
-            print("[adp 2fa] BREADCRUMB otp_email_timeout — no ADP code mail in the inbox")
-    else:
-        print(f"[adp 2fa] requesting OTP via Slack for store={store!r} (wait={wait_s}s); SMS expected at +1-XXX-XXX-0038")
-        code = request_otp(
-            user_id="U0APJRE5DC4",       # operator (primary_user_id from config.yaml)
-            portal_name="ADP",
-            timeout_seconds=wait_s,
-            phone_hint="+1-XXX-XXX-0038",
-            agent="bhaga",
-        )
-    if not code:
-        raise OtpWaitTimeout(
-            f"ADP 2FA: operator did not reply with the OTP within {wait_s}s. "
-            "ADP step will be skipped; next nightly will retry with a fresh SMS."
-        )
+    code = _await_adp_code(via_email=via_email, sent_at=sent_at, wait_s=wait_s, store=store)
     code = code.strip().replace(" ", "").replace("-", "")
     print(f"[adp 2fa] got code (len={len(code)}); submitting.")
 

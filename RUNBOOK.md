@@ -944,8 +944,9 @@ If ADP *does* challenge for a 2FA code:
 0. **Email first (2026-12-16).** When ADP offers email delivery and the read-only inbox grant
    `gmail_adi_palmetto` (Secret Manager; adi@mypalmetto.co, `gmail.readonly`) is readable, the
    runner picks email, reads the code itself (`skills/gmail/otp_inbox.py`) and logs
-   `delivery=email`. No operator reply is needed. Without the grant, or with no code within the
-   wait, it uses the Slack path below.
+   `delivery=email`. No operator reply is needed. Without the grant it picks text message and uses
+   the Slack path below. If the emailed code is not in the inbox within 180s
+   (`BHAGA_OTP_EMAIL_WAIT_S`), it logs `otp_email_timeout` and asks on Slack for the emailed code.
 1. The runner posts a Slack OTP-code ask to **`D0B67MW6J02`** ("bhaga cloud"): "Reply with your ADP SMS code".
 2. The operator replies in that DM within **15 minutes** (`BHAGA_OTP_WAIT_S=900`). Slack delivers
    the event to `POST /slack/events` on the webhook, which writes the code into `otps/adp` in
