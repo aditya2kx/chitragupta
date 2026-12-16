@@ -346,6 +346,21 @@ premium). After every **Sync ADP** / punch-fix resync and every verified nightly
   (2026-12-14: Austin +9.14h / +$147.27, Houston −$198.52 sat at "ok"). A mismatch caused by ADP
   setup (an earning column missing from the grid, an employee without the premium rate) cannot
   be fixed by re-running; it stops at `draft_gave_up` after 3 tries and /payroll keeps showing it.
+- **Preview is read across every page.** ADP shows 10 employees per Preview page; the run turns
+  pages until each one shows new rows. If anyone the console pays for hours is still missing
+  (`BREADCRUMB preview_rows_incomplete` → one re-read, then `preview_unread`), the run records no
+  reading and counts as a failed attempt. Before 2026-12-16 only page 1 was read, which made
+  Houston (13 people) look 108.73h short.
+- **A rate added after the draft started is typed, not picked.** A draft keeps the rates each
+  employee had when it was started, so a premium rate added to the profile later is not in that
+  row's Available Rates. The run types it into the Rate cell instead and reads it back
+  (`BREADCRUMB rate_typed`; Cruz 2026-12-16). Each employee paid the premium still needs it on
+  their ADP profile (People → profile → Payroll info → Add a new rate).
+- **Each store's ADP company needs the tips earning.** Houston's company had no Credit Card Tips
+  Owed earning until 2026-12-16 (Settings → Earnings and deductions → Add an earning; ADP adds the
+  Nonqualified variant the grid uses, `NQCREDTPPA`). Without it every tip is missing from Preview.
+- **Manual runs set the store's dataset.** The packet comes from `BHAGA_BQ_DATASET`, not
+  `--store`; the CLI refuses a mismatch (`--store houston` needs `BHAGA_BQ_DATASET=bhaga_houston`).
 - **Premium lines nobody is owed are emptied.** Import resets base rows and keeps rate-2 lines,
   so when a punch fix takes someone's solo time to zero their old $16.25 line stays stacked on top
   of a full base row. Before the split, `_fold_back_unowed_rate2` empties that line (premium first,
@@ -926,6 +941,12 @@ and was fully exposed whenever ADP's risk engine chose to challenge (3 times in 
 
 If ADP *does* challenge for a 2FA code:
 
+0. **Email first (2026-12-16).** When ADP offers email delivery and the read-only inbox grant
+   `gmail_adi_palmetto` (Secret Manager; adi@mypalmetto.co, `gmail.readonly`) is readable, the
+   runner picks email, reads the code itself (`skills/gmail/otp_inbox.py`) and logs
+   `delivery=email`. No operator reply is needed. Without the grant it picks text message and uses
+   the Slack path below. If the emailed code is not in the inbox within 180s
+   (`BHAGA_OTP_EMAIL_WAIT_S`), it logs `otp_email_timeout` and asks on Slack for the emailed code.
 1. The runner posts a Slack OTP-code ask to **`D0B67MW6J02`** ("bhaga cloud"): "Reply with your ADP SMS code".
 2. The operator replies in that DM within **15 minutes** (`BHAGA_OTP_WAIT_S=900`). Slack delivers
    the event to `POST /slack/events` on the webhook, which writes the code into `otps/adp` in

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import os
 import pathlib
 import re
@@ -17,6 +18,8 @@ from dataclasses import dataclass, asdict
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
+
+from core.datastore import dataset as datastore_dataset
 
 _APPROVE_DENY = (
     "approve",
@@ -1267,8 +1270,11 @@ def _ag_grid_rows(page) -> list[dict]:
             };
             // A continuation row carries no name, so its rate lives in the body's
             // rate cell rather than in the pinned text.
+            // The pinned text starts with the Available Rates selector, which
+            // keeps showing the default after a rate is typed into the Rate cell.
             const rateText = (body
               && body.querySelector('[col-id="rate_employee"]')
+              || row.querySelector('[col-id="rate_employee"]')
               || {}).innerText || row.innerText || '';
             const rateM = (rateText || '').match(/\\$?([0-9]+\\.[0-9]+)/);
             out.push({
@@ -1760,7 +1766,20 @@ def _select_rate_checked(
         if not _select_available_rate(
             page, row_index=row_index, rate_dollars=rate_dollars
         ):
-            return False
+            # A draft keeps the rates its employees had when it was started, so a
+            # rate added to the profile afterwards is never offered (Cruz,
+            # 2026-12-16). The Rate cell itself takes a typed rate.
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(400)
+            print(
+                f"[adp_payroll_draft] BREADCRUMB rate_typed {employee!r} "
+                f"row={row_index} rate={rate_dollars} (not offered in this draft)"
+            )
+            if not _fill_grid_amount(
+                page, employee=employee, col_id="rate_employee",
+                amount=rate_dollars, row_index=row_index,
+            ):
+                return False
         page.keyboard.press("Escape")
         page.wait_for_timeout(600)
         got = next(
@@ -2443,7 +2462,7 @@ def _new_row_index_for(page, *, employee: str, exclude: str) -> str | None:
     return None
 
 
-def _preview_pay_rows(page) -> dict[str, dict[str, float]]:
+def _preview_pay_rows(page, *, log: bool = True) -> dict[str, dict[str, float]]:
     raw = page.evaluate(
         """() => {
           const num = (t) => {
@@ -2500,10 +2519,48 @@ def _preview_pay_rows(page) -> dict[str, dict[str, float]]:
           return { headers, rows: out };
         }"""
     )
-    print(f"[adp_payroll_draft] preview_rows {raw}")
+    if log:
+        print(f"[adp_payroll_draft] preview_rows {raw}")
     if not isinstance(raw, dict):
         return {}
     return raw.get("rows") or {}
+
+
+def _read_preview_pages(page) -> dict[str, dict[str, float]]:
+    """Every Preview page, waiting for each page turn to show new rows.
+
+    A fixed 800ms wait after the click sometimes read page 1 twice and never page 2.
+    """
+    rows: dict[str, dict[str, float]] = {}
+    for _ in range(6):
+        shown = _preview_pay_rows(page)
+        rows.update(shown)
+        nxt = page.locator("[data-test-id='pagination-chevron-right']").first
+        try:
+            if not (nxt.is_visible() and nxt.is_enabled()):
+                break
+            nxt.click()
+        except Exception:  # noqa: BLE001
+            break
+        for _ in range(20):
+            page.wait_for_timeout(250)
+            if set(_preview_pay_rows(page, log=False)) != set(shown):
+                break
+        else:
+            break
+    return rows
+
+
+def missing_preview_rows(
+    rows: dict[str, dict[str, float]], packet: list[Any]
+) -> list[str]:
+    """Employees the console pays for hours who have no Preview row."""
+    shown = {name_key(k) for k in rows}
+    return sorted(
+        r.employee
+        for r in packet
+        if (r.regular_hours + r.ot_hours) > 0 and name_key(r.employee) not in shown
+    )
 
 
 def combine_preview_totals(
@@ -2889,11 +2946,11 @@ def _read_grid_cell(page, *, row_index: str, col_id: str) -> str:
     return (
         page.evaluate(
             """({ idx, colId }) => {
-              const body = document.querySelector(
-                '.ag-center-cols-container [role="row"][row-index="' + idx + '"]'
+              // Rate is pinned left; money columns live in the center container.
+              const cell = document.querySelector(
+                '.ag-center-cols-container [role="row"][row-index="' + idx + '"] [col-id="' + colId + '"], ' +
+                '.ag-pinned-left-cols-container [role="row"][row-index="' + idx + '"] [col-id="' + colId + '"]'
               );
-              if (!body) return '';
-              const cell = body.querySelector('[col-id="' + colId + '"]');
               return cell ? (cell.innerText || '').trim() : '';
             }""",
             {"idx": row_index, "colId": col_id},
@@ -2972,7 +3029,8 @@ def _fill_grid_amount(
         print(f"[adp_payroll_draft] no_cell {employee} {col_id} {{'ok': False, 'why': 'no_name'}}")
         return False
     cell = page.locator(
-        f'.ag-center-cols-container [role="row"][row-index="{idx}"] [col-id="{col_id}"]'
+        f'.ag-center-cols-container [role="row"][row-index="{idx}"] [col-id="{col_id}"], '
+        f'.ag-pinned-left-cols-container [role="row"][row-index="{idx}"] [col-id="{col_id}"]'
     ).first
     try:
         _ensure_ag_col_visible(page, col_id)
@@ -3487,18 +3545,16 @@ def run_live_preview(
             shots.append(screenshot_preview(page, "preview"))
             preview_url = operator_adp_preview_url(page.url, payroll_home_url)
             print(f"[adp_payroll_draft] preview_url {preview_url}")
-            preview_rows: dict[str, dict[str, float]] = {}
-            for _ in range(3):
-                preview_rows.update(_preview_pay_rows(page))
-                nxt = page.locator("[data-test-id='pagination-chevron-right']").first
-                try:
-                    if nxt.is_visible() and nxt.is_enabled():
-                        nxt.click()
-                        page.wait_for_timeout(800)
-                        continue
-                except Exception:  # noqa: BLE001
-                    break
-                break
+            preview_rows = _read_preview_pages(page)
+            missing = missing_preview_rows(preview_rows, packet)
+            if missing:
+                print(
+                    "[adp_payroll_draft] BREADCRUMB preview_rows_incomplete "
+                    f"missing={missing} — re-reading from page 1"
+                )
+                _grid_rewind(page)
+                preview_rows.update(_read_preview_pages(page))
+                missing = missing_preview_rows(preview_rows, packet)
             _print_hours_wages_compare(
                 packet, adp_hours, preview_rows,
                 premium_rate=(
@@ -3507,11 +3563,20 @@ def run_live_preview(
             )
             footer = _preview_footer_totals(page)
             ph, pg = combine_preview_totals(preview_rows, footer)
-            preview_hours, preview_gross = ph, pg
             print(
                 f"[adp_payroll_draft] BREADCRUMB preview_totals "
                 f"hours={ph} gross={pg}"
             )
+            if missing and footer.get("hours") is None:
+                # Summing a partial read would record a false mismatch (2026-12-15
+                # Houston: page 2 unread, Preview "344.77h" vs 453.50h keyed). With
+                # no reading the run is a failed attempt and the re-run reads again.
+                print(
+                    "[adp_payroll_draft] BREADCRUMB preview_unread "
+                    f"missing={missing} (not recording a Preview reading)"
+                )
+            else:
+                preview_hours, preview_gross = ph, pg
         except Exception as exc:  # noqa: BLE001
             print(f"[adp_payroll_draft] Preview path ({exc})")
             shots.append(screenshot_preview(page, "no-preview"))
@@ -3544,6 +3609,28 @@ def run_live_preview(
         "preview_gross": preview_gross,
         "advances": advances,
     }
+
+
+_STORE_PROFILES = (
+    pathlib.Path(__file__).resolve().parents[2]
+    / "agents" / "bhaga" / "knowledge-base" / "store-profiles"
+)
+
+
+def store_dataset_mismatch(store: str, active_dataset: str) -> str | None:
+    """Why ``--store`` and the BQ dataset disagree, or None when they match.
+
+    The packet comes from ``BHAGA_BQ_DATASET``, not from ``--store``: a manual
+    Houston run without it keyed Austin's hours into Houston's ADP (2026-12-16).
+    """
+    profile = json.loads((_STORE_PROFILES / f"{store}.json").read_text())
+    want = profile.get("bq_dataset") or "bhaga"
+    if want == active_dataset:
+        return None
+    return (
+        f"--store {store} reads BQ dataset {want!r} but BHAGA_BQ_DATASET is "
+        f"{active_dataset!r}; set BHAGA_BQ_DATASET={want}"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3582,6 +3669,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not args.period_start or not args.period_end:
         p.error("--period-start and --period-end are required unless --list-history")
+    mismatch = store_dataset_mismatch(args.store, datastore_dataset())
+    if mismatch:
+        p.error(mismatch)
     dry = not args.no_dry_run
     out = run_draft(
         store=args.store,
